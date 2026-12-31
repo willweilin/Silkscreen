@@ -1,5 +1,4 @@
-# Silkscreen 1.0
-
+# Silkscreen
 Open **Silkscreen.xcodeproj** with Xcode 27.3. Choose the **Silkscreen** scheme and an iPad running iPadOS 26 or later. The iPad simulator runs the studio and the room preview. Camera placement requires an ARKit-capable iPad. The app uses Apple frameworks and includes its tutorial photographs. Drawing, tutorial, printing and rendering work locally. Photo credit links open the source pages when tapped.
 
 ## Make a first impression
