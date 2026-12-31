@@ -6,25 +6,29 @@ struct Bench: View {
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @ScaledMetric(relativeTo: .headline) private var barHeight = 54.0
-    var stage: Station { studio.stage }
+    var stage: Station { studio.work.stage }
     var body: some View {
         GeometryReader { geo in
             let size = geo.size
             let side = size.width >= 720 && size.width > size.height * 1.06 && !type.isAccessibilitySize
             let compact = size.width < 560 || size.height < 540 || type.isAccessibilitySize
             let dock = side ? min(266, size.width * 0.286) : size.width
-            let hint = min(max(barHeight, compact ? 56 : 52), 90)
+            let showHint = studio.guided || studio.lesson != nil || voiceOver || studio.editingReference
+            let hint = (stage == .draw || showHint) ? min(max(barHeight, compact ? 56 : 52), 90) : 12
             // Reserve the same space at every station. In a small window the controls wrap.
-            let bottomHeight: CGFloat = type.isAccessibilitySize ? 216 : (compact ? 154 : 159)
+            let bottomHeight: CGFloat =
+                type.isAccessibilitySize ? 216 : (stage == .draw ? 183 : (compact ? 154 : 159))
             let controlsH: CGFloat = side ? 0 : min(bottomHeight, size.height * 0.33)
             let available = max(118, size.height - 64 - hint - controlsH)
             let span = side ? size.width - dock - 38 : size.width
-            let w = max(85, min(span * 0.78, available / 1.476))
+            let w =
+                stage == .draw
+                ? max(80, min(span * 0.94, available / 1.245)) : max(85, min(span * 0.78, available / 1.476))
             VStack(spacing: 0) {
-                navigation(compact: size.width < 560 || size.height < 540).frame(height: 64).disabled(
-                    studio.touching)
+                navigation(compact: size.width < 560 || size.height < 540).frame(height: 64).allowsHitTesting(
+                    !studio.touching)
                 ZStack {
-                    if studio.guided || studio.lesson != nil || voiceOver {
+                    if showHint {
                         Text(studio.instruction)
                             .font(.headline).multilineTextAlignment(.center)
                             .minimumScaleFactor(0.78).lineLimit(3)
@@ -33,16 +37,10 @@ struct Bench: View {
                             .padding(.horizontal, 10)
                             .contentTransition(.identity)
                             .opacity(studio.touching ? 0.15 : 1)
-                    } else {
-                        Button {
-                            studio.fineControls = true
-                        } label: {
-                            Label(stage.rawValue, systemImage: "slider.horizontal.3")
-                        }.printButton()
                     }
                 }
                 .animation(.easeOut(duration: 0.2), value: studio.touching)
-                .frame(height: hint)
+                .frame(height: hint).id(stage)
                 if stage == .compare {
                     Comparison(studio: studio)
                 } else {
@@ -50,8 +48,11 @@ struct Bench: View {
                         if side && studio.lefty {
                             palette(side: true, width: dock, height: available, compact: compact)
                         }
-                        WorkSurface(studio: studio, space: space, width: w)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        WorkSurface(
+                            studio: studio, space: space, width: w,
+                            canvasSize: CGSize(width: span, height: available)
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         if side && !studio.lefty {
                             palette(side: true, width: dock, height: available, compact: compact)
                         }
@@ -71,71 +72,51 @@ struct Bench: View {
 
     }
     @ViewBuilder func navigation(compact: Bool) -> some View {
-        HStack(spacing: compact ? 2 : 8) {
-            GlassIcon(
-                studio.lesson == nil ? "Studio" : "End practice", studio.lesson == nil ? "chevron.left" : "xmark",
-                action: studio.leave)
-            if stage != .kept && stage != .compare {
-                GlassIcon("Undo", "arrow.uturn.backward") { studio.undo() }
-                    .disabled(studio.undoStack.isEmpty || studio.touching)
-                    .keyboardShortcut("z", modifiers: .command)
-                if !compact || !studio.redoStack.isEmpty {
+        GlassEffectContainer(spacing: compact ? 4 : 9) {
+            HStack(spacing: compact ? 4 : 10) {
+                if stage != .kept && stage != .compare {
+                    GlassIcon("Undo", "arrow.uturn.backward") { studio.undo() }
+                        .disabled(studio.undoStack.isEmpty || studio.editingReference)
+                        .keyboardShortcut("z", modifiers: .command)
                     GlassIcon("Redo", "arrow.uturn.forward") { studio.undo(true) }
-                        .disabled(studio.redoStack.isEmpty || studio.touching)
+                        .disabled(studio.redoStack.isEmpty || studio.editingReference)
                         .keyboardShortcut("z", modifiers: [.command, .shift])
                 }
-            }
-            Spacer(minLength: 0)
-            if stage == .draw {
-                ReferenceButton(studio: studio, compact: compact)
-                if studio.viewport.scale > 1 {
-                    Button {
-                        withAnimation(.easeOut(duration: studio.reduced ? 0.1 : 0.24)) {
-                            studio.viewport = FilmViewport()
-                        }
-                    } label: {
-                        if compact {
-                            Image(systemName: "arrow.down.right.and.arrow.up.left")
-                        } else {
-                            Label(
-                                Double(studio.viewport.scale).formatted(.percent.precision(.fractionLength(0))),
-                                systemImage: "arrow.down.right.and.arrow.up.left"
-                            )
-                            .monospacedDigit()
-                        }
-                    }.printButton().accessibilityLabel("Fit film")
-                        .accessibilityValue(
-                            Double(studio.viewport.scale).formatted(.percent.precision(.fractionLength(0))))
+                Spacer(minLength: 0)
+                if let lesson = studio.lesson {
+                    if !compact { Text(lesson.rawValue).font(.headline) }
+                    GlassIcon("End practice", "xmark", action: studio.leave)
+                    GlassIcon("Repeat practice", "arrow.counterclockwise", action: studio.restart)
+                } else if compact {
+                    GlassIcon("Bench", "house.fill", action: studio.leave)
+                } else {
+                    Button(action: studio.leave) { Label("Bench", systemImage: "house.fill") }.printButton()
                 }
                 Spacer(minLength: 0)
-            }
-            if let lesson = studio.lesson {
-                if !compact { Text(lesson.rawValue).font(.headline) }
-                GlassIcon("Repeat practice", "arrow.counterclockwise", action: studio.restart)
-            }
-            if !compact && stage != .kept && stage != .compare {
-                GlassIcon("Step controls", "slider.horizontal.3") { studio.fineControls = true }
-            }
-            GlassIcon("Help", "questionmark") { studio.showHelp = true }
-                .keyboardShortcut("/", modifiers: .command)
-            GlassIcon(studio.muted ? "Turn sound on" : "Mute", studio.muted ? "speaker.slash" : "speaker.wave.2") {
-                studio.muted.toggle()
-                if !studio.muted { studio.click() }
-            }
-        }.padding(.horizontal, compact ? 6 : 21)
+                GlassIcon("Settings", "gearshape") { studio.showHelp = true }
+                    .keyboardShortcut(",", modifiers: .command).disabled(studio.editingReference)
+                GlassIcon(
+                    studio.muted ? "Turn sound on" : "Mute", studio.muted ? "speaker.slash.fill" : "music.note"
+                ) {
+                    studio.muted.toggle()
+                    if !studio.muted { studio.click() }
+                }
+            }.padding(.horizontal, compact ? 6 : 21)
+        }
     }
     @ViewBuilder private func palette(side: Bool, width: CGFloat, height: CGFloat, compact: Bool) -> some View {
-        let tools = ToolPalette(studio: studio, vertical: side, compact: compact, stage: stage)
-        ScrollView(side || compact ? .vertical : .horizontal) {
+        let tools = ToolPalette(studio: studio, vertical: side, compact: compact)
+        ScrollView(side || (compact && stage != .draw) ? .vertical : .horizontal) {
             // Asynchronous exposure and drying can finish in a different animation transaction.
             // Give each set of actions a fresh identity while retaining the moving ink lid.
-            tools.id(stage == .load ? Station.bead : stage)
+            tools.environment(\.actionWidth, side ? min(width - 32, 202) : nil)
+                .id(stage == .load ? Station.bead : stage)
                 .transition(
                     .asymmetric(
                         insertion: .opacity.animation(.easeOut(duration: 0.14).delay(0.07)),
                         removal: .opacity.animation(.easeIn(duration: 0.085)))
                 )
-                .disabled(studio.drying || (studio.touching && studio.knife == nil)).padding(
+                .disabled(studio.drying).allowsHitTesting(!studio.touching || studio.knife != nil).padding(
                     .horizontal, side ? 7 : compact ? 10 : 18
                 ).padding(.vertical, side ? 20 : compact ? 10 : 4)
                 .frame(minWidth: width, minHeight: height)
@@ -152,37 +133,59 @@ struct ToolPalette: View {
     let vertical: Bool
     let compact: Bool
     var item: Impression { studio.work }
-    let stage: Station
+    var stage: Station { studio.work.stage }
     var body: some View {
         let layout =
             vertical ? AnyLayout(VStackLayout(spacing: 16)) : AnyLayout(HStackLayout(spacing: compact ? 10 : 17))
-        layout {
-            physical
-            if vertical {
-                actions
-            } else if compact {
-                if stage == .draw || stage == .pull || stage == .flood || stage == .register || stage == .wash
-                    || stage == .bead || stage == .load || stage == .coat || stage == .rack
-                {
-                    VStack(spacing: 5) { actions }
-                } else if stage == .reveal || stage == .kept {
-                    LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 10) { actions }
-                        .frame(maxWidth: 620)
+        if stage == .draw && studio.editingReference {
+            ReferenceTools(studio: studio, vertical: vertical)
+        } else {
+            layout {
+                physical
+                if vertical {
+                    actions
+                } else if compact {
+                    if stage == .draw || stage == .pull || stage == .flood || stage == .register || stage == .wash
+                        || stage == .bead || stage == .load || stage == .coat || stage == .rack
+                    {
+                        VStack(spacing: 5) { actions }
+                    } else if stage == .reveal || stage == .kept {
+                        LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 10) { actions }
+                            .frame(maxWidth: 620)
+                    } else {
+                        actions
+                    }
                 } else {
                     actions
                 }
-            } else {
-                actions
             }
+            .animation(studio.easing, value: stage)
         }
-        .animation(studio.easing, value: stage)
     }
 
     @ViewBuilder var physical: some View {
         let d: CGFloat = vertical ? 122 : (compact ? 65 : 90)
         switch stage {
         case .draw:
-            DrawingTools(studio: studio, compact: compact)
+            VStack(spacing: 10) {
+                DrawingTools(studio: studio, compact: compact)
+                HStack(spacing: 8) {
+                    GlassIcon("Fit film", "arrow.down.right.and.arrow.up.left") {
+                        withAnimation(.smooth(duration: 0.24)) {
+                            studio.viewport = FilmViewport()
+                            studio.detail = false
+                        }
+                    }
+                    Text(Double(studio.viewport.scale).formatted(.percent.precision(.fractionLength(0))))
+                        .font(.subheadline.bold()).monospacedDigit().frame(minWidth: 50)
+                    GlassIcon("Detail zoom", "plus.magnifyingglass", selected: studio.detail) {
+                        withAnimation(.smooth(duration: 0.24)) {
+                            studio.detail.toggle()
+                            studio.viewport = FilmViewport(scale: studio.detail ? 2 : 1)
+                        }
+                    }
+                }
+            }
         case .stretch, .coat:
             if !compact {
                 Acetate(image: studio.mask)
@@ -256,14 +259,20 @@ struct ToolPalette: View {
     @ViewBuilder var actions: some View {
         switch stage {
         case .draw:
-            if compact {
-                VStack(spacing: 6) {
-                    designs
-                    mount
-                }
-            } else {
+            if vertical {
+                reference
+                if item.films.isEmpty { photoPrint }
                 designs
                 mount
+            } else {
+                VStack(spacing: 8) {
+                    reference
+                    designs
+                }
+                VStack(spacing: 8) {
+                    if item.films.isEmpty { photoPrint }
+                    mount
+                }
             }
         case .stretch:
             Button("Stretch mesh") {
@@ -339,6 +348,9 @@ struct ToolPalette: View {
                 Button(studio.firstPull == nil ? "Next sheet" : "Compare", action: studio.nextPair).printButton(
                     primary: true)
             } else {
+                if item.pendingColours != nil {
+                    Button("Colour layers") { studio.photoRoute = .colours }.printButton(primary: true)
+                }
                 if item.press.coverage < 0.98 {
                     Button("Lower again", action: studio.lower).printButton()
                 }
@@ -354,7 +366,7 @@ struct ToolPalette: View {
                     Button("Add colour") { studio.addColour(waves: false) }.printButton()
                 }
                 Button("Keep print") { studio.move(.rack, effect: .slide) }.printButton(
-                    primary: item.nextScreen == nil)
+                    primary: item.nextScreen == nil && item.pendingColours == nil)
                 if item.press.coverage >= 0.98 && !studio.guided {
                     Button("Lower again", action: studio.lower).printButton()
                 }
@@ -373,23 +385,40 @@ struct ToolPalette: View {
                 Button {
                     studio.export(toWall: false)
                 } label: {
-                    Label("Share 4K", systemImage: "square.and.arrow.up")
+                    Label("Share", systemImage: "square.and.arrow.up")
                 }.printButton()
+                if item.pendingColours != nil {
+                    Button("Colour a copy") { studio.photoRoute = .colours }.printButton()
+                }
                 if item.films.count > 1 {
                     Menu {
                         ForEach(Array(item.films.indices), id: \.self) { i in
-                            Button("Screen \(i+1) · \(item.films[i].motif.rawValue)") { studio.another(i) }
+                            Button("Screen \(i+1) · \(item.films[i].plate?.title ?? item.films[i].motif.rawValue)")
+                            { studio.another(i) }
                         }
                     } label: {
-                        Text("Print another").font(.headline).padding(.horizontal, 10).frame(minHeight: 34)
+                        Text("Print another").font(.headline).frame(width: vertical ? 168 : nil).frame(
+                            minHeight: 38)
                     }
-                    .buttonStyle(.glass).foregroundStyle(Color.graphite)
+                    .printButton()
                 } else {
                     Button("Print another") { studio.another() }.printButton()
                 }
             }
         case .compare: EmptyView()
         }
+    }
+    var photoPrint: some View {
+        Button {
+            studio.photoRoute = .browse
+        } label: {
+            Label("Photo print", systemImage: "photo.on.rectangle")
+        }.printButton()
+    }
+    var reference: some View {
+        Button(action: studio.editReference) {
+            Label("Reference", systemImage: studio.work.reference == nil ? "photo" : "photo.fill")
+        }.printButton()
     }
     var designs: some View {
         Button {
@@ -403,6 +432,7 @@ struct ToolPalette: View {
             studio.checkpoint()
             withAnimation(studio.easing) {
                 studio.viewport = FilmViewport()
+                studio.detail = false
                 studio.work.mount()
                 studio.refreshReference()
             }

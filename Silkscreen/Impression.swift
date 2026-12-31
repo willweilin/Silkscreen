@@ -32,6 +32,7 @@ nonisolated struct Impression: Codable, Sendable, Identifiable {
     var id = UUID()
     var guidance: Bool?
     var reference: FilmReference?
+    var pendingColours: PhotoMap?
     var stage: Station = .draw
     var film = Film()
     var press = Press()
@@ -67,6 +68,7 @@ nonisolated struct Impression: Codable, Sendable, Identifiable {
     }
 
     mutating func addScreen(_ waves: Bool) {
+        pendingColours = nil
         press.newScreen()
         let newMotif = waves ? nextScreen ?? .waves : .blank
         film = Film(motif: newMotif, offset: waves ? film.offset : .zero)
@@ -82,6 +84,7 @@ nonisolated struct Impression: Codable, Sendable, Identifiable {
     }
 
     mutating func freshSheet() {
+        pendingColours = nil
         id = UUID()
         press.newSheet()
         signature = []

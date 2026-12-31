@@ -135,7 +135,7 @@ nonisolated struct Mark: Codable, Sendable, Equatable {
         let dy = point.y - end.y
         let distance = hypot(dx, dy * 1.25) * zoom
         guard distance > 0.00024 else { return }
-        let gain = brush == .technical ? min(1, 0.24 + distance * 65) : 1
+        let gain = brush == .technical ? min(1, 0.17 + distance * 41) : 1
         points.append(CGPoint(x: end.x + dx * gain, y: end.y + dy * gain))
     }
 
@@ -196,11 +196,13 @@ nonisolated struct Film: Codable, Sendable {
     var marks: [Mark] = []
     var offset: CGPoint = .zero
     var angle: CGFloat = 0
-    var empty: Bool { motif == .blank && !marks.contains { $0.brush != .erase } }
+    var plate: PhotoPlate?
+    var empty: Bool { plate == nil && motif == .blank && !marks.contains { $0.brush != .erase } }
 
     func paint(_ c: CGContext) {
         c.setFillColor(gray: 0.055, alpha: 1)
         c.setStrokeColor(gray: 0.055, alpha: 1)
+        plate?.paint(c)
         motif.draw(c, angle: angle)
         for mark in marks { mark.draw(c) }
     }

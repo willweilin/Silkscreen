@@ -5,28 +5,57 @@ import UniformTypeIdentifiers
 
 // scale and pan are relative to the fitted film, so rotating the iPad keeps
 // the same point in the middle. None of these values are stored on a stencil.
-nonisolated struct FilmViewport: Equatable {
+nonisolated struct FilmViewport: Equatable, Codable {
     var scale: CGFloat = 1
     var pan = CGPoint.zero
+    var rotation: CGFloat = 0
 
+    // Touch positions are normalized per axis, rotations are in physical sheet units.
+    static func rotate(_ p: CGPoint, by radians: CGFloat) -> CGPoint {
+        let c = cos(radians)
+        let s = sin(radians)
+        return CGPoint(x: p.x * c - p.y * 1.25 * s, y: p.x * s / 1.25 + p.y * c)
+    }
     func filmPoint(_ point: CGPoint) -> CGPoint {
-        CGPoint(x: 0.5 + (point.x - 0.5 - pan.x) / scale, y: 0.5 + (point.y - 0.5 - pan.y) / scale)
+        let q = Self.rotate(CGPoint(x: point.x - 0.5 - pan.x, y: point.y - 0.5 - pan.y), by: -rotation)
+        return CGPoint(x: 0.5 + q.x / scale, y: 0.5 + q.y / scale)
+    }
+    func screenPoint(_ point: CGPoint) -> CGPoint {
+        let q = Self.rotate(CGPoint(x: point.x - 0.5, y: point.y - 0.5), by: rotation)
+        return CGPoint(x: pan.x + q.x * scale, y: pan.y + q.y * scale)
     }
 
-    func moving(from start: CGPoint, to centre: CGPoint, ratio: CGFloat) -> Self {
-        let next = max(1, min(8, scale * ratio))
-        let limit = (next - 1) / 2
+    func moving(
+        from start: CGPoint, to centre: CGPoint, ratio: CGFloat, angle: CGFloat = 0,
+        space: CGSize = .init(width: 1, height: 1), detail: Bool = true, reference: Bool = false
+    ) -> Self {
+        let turn = rotation + angle
+        let c = abs(cos(turn))
+        let s = abs(sin(turn))
+        let box = CGSize(width: c + 1.25 * s, height: c + s / 1.25)
+        let fit = min(space.width / box.width, space.height / box.height)
+        let upper: CGFloat = reference ? 12 : (detail ? 8 : fit)
+        let next = min(upper, max(reference ? 0.06 : (detail ? 1 : 0.28), scale * ratio))
         let anchor = filmPoint(start)
-        func shift(_ x: CGFloat, _ a: CGFloat) -> CGFloat {
-            min(limit, max(-limit, x - 0.5 - (a - 0.5) * next))
+        let q = Self.rotate(.init(x: anchor.x - 0.5, y: anchor.y - 0.5), by: turn)
+        func shift(_ x: CGFloat, _ a: CGFloat, _ span: CGFloat, _ available: CGFloat) -> CGFloat {
+            let limit =
+                reference
+                ? (0.48 + next * 0.45) : max(0, (detail ? span * next - available : available - span * next) / 2)
+            return min(limit, max(-limit, x - 0.5 - a * next))
         }
-        return Self(scale: next, pan: CGPoint(x: shift(centre.x, anchor.x), y: shift(centre.y, anchor.y)))
+        return Self(
+            scale: next,
+            pan: CGPoint(
+                x: shift(centre.x, q.x, box.width, space.width),
+                y: shift(centre.y, q.y, box.height, space.height)), rotation: turn)
     }
 }
 
 nonisolated struct FilmReference: Codable, Sendable {
     var id = UUID()
     var opacity: Double = 0.45
+    var placement: FilmViewport?
     private let data: Data
 
     init(_ sourceData: Data) throws {
@@ -56,82 +85,61 @@ nonisolated struct FilmReference: Codable, Sendable {
     }
 }
 
-struct ReferenceButton: View {
+struct ReferenceTools: View {
     @Bindable var studio: Studio
-    let compact: Bool
-    @State private var open = false
-    var body: some View {
-        Group {
-            if compact {
-                GlassIcon("Reference", "photo", selected: studio.work.reference != nil) { open = true }
-            } else {
-                Button {
-                    open = true
-                } label: {
-                    Label("Reference", systemImage: studio.work.reference == nil ? "photo" : "photo.fill")
-                }.printButton()
-            }
-        }
-        .popover(isPresented: $open) {
-            ReferencePanel(studio: studio)
-                .presentationCompactAdaptation(.popover)
-        }
-    }
-}
-
-private struct ReferencePanel: View {
-    @Bindable var studio: Studio
-    @Environment(\.dismiss) private var dismiss
+    let vertical: Bool
     @State private var photo: PhotosPickerItem?
     @State private var files = false
     @State private var busy = false
     @State private var failed = false
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Reference").font(.title3.bold())
-                Spacer()
-                GlassIcon("Done", "checkmark") { dismiss() }
-            }
-            Text("Trace on the film above your image. Only the black ink makes a stencil.")
-                .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 14)) : AnyLayout(HStackLayout(spacing: 14))
+        layout {
             if let ref = studio.work.reference {
-                HStack {
-                    Text("Opacity")
-                    Spacer()
-                    Text(ref.opacity, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                VStack(spacing: 5) {
+                    HStack {
+                        Text("Opacity")
+                        Spacer()
+                        Text(ref.opacity, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                    }.font(.subheadline.weight(.semibold))
+                    Slider(
+                        value: Binding(
+                            get: { studio.work.reference?.opacity ?? 0 },
+                            set: { studio.work.reference?.opacity = $0 }), in: 0...1
+                    )
+                    .accessibilityLabel("Reference opacity")
+                }.frame(width: 164)
+            }
+            VStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    PhotosPicker(selection: $photo, matching: .images) {
+                        Image(systemName: "photo.on.rectangle").frame(width: 28, height: 28)
+                    }.buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large).accessibilityLabel(
+                        "Photos")
+                    GlassIcon("Files", "folder") { files = true }
+                    if studio.work.reference != nil {
+                        GlassIcon("Reset reference", "arrow.counterclockwise") {
+                            withAnimation(studio.easing) { studio.work.reference?.placement = nil }
+                        }
+                    }
+                }.disabled(busy)
+                if studio.work.reference == nil {
+                    Text("Choose from Photos or Files").font(.footnote.weight(.medium))
                 }
-                Slider(
-                    value: Binding(
-                        get: { studio.work.reference?.opacity ?? 0 },
-                        set: { value in
-                            studio.work.reference?.opacity = value
-                            studio.save()
-                        }), in: 0...1
-                )
-                .accessibilityLabel("Reference opacity")
+                if busy { ProgressView() }
+                if failed { Text("Try another image.").font(.footnote) }
             }
-            HStack {
-                PhotosPicker(selection: $photo, matching: .images) {
-                    Label("Photos", systemImage: "photo")
-                }.printButton(primary: true)
-                Button {
-                    files = true
-                } label: {
-                    Label("Files", systemImage: "folder")
-                }.printButton()
+            VStack(spacing: 10) {
+                if studio.work.reference != nil {
+                    Button {
+                        studio.finishReference(remove: true)
+                    } label: {
+                        Label("Remove", systemImage: "trash")
+                    }.printButton().accessibilityLabel("Remove reference")
+                }
+                Button("Done") { studio.finishReference() }.printButton(primary: true)
             }.disabled(busy)
-            if busy { ProgressView() }
-            if failed { Text("This image couldn’t be opened. Try another file.").font(.footnote) }
-            if studio.work.reference != nil {
-                Button("Remove reference") {
-                    studio.setReference(nil)
-                    dismiss()
-                }.printButton().disabled(busy)
-            }
         }
-        .padding(20).frame(idealWidth: 320)
-        .fontDesign(.rounded).tint(.studioRed)
         .onChange(of: photo) { _, item in
             guard let item else { return }
             load {
@@ -161,9 +169,11 @@ private struct ReferencePanel: View {
             }
             do {
                 var ref = try await Task.detached(priority: .userInitiated) { try await read() }.value
-                guard studio.work.id == id, studio.stage == .draw, studio.page == .bench else { return }
+                guard studio.editingReference, studio.work.id == id, studio.stage == .draw, studio.page == .bench
+                else { return }
                 ref.opacity = studio.work.reference?.opacity ?? ref.opacity
-                studio.setReference(ref)
+                studio.work.reference = ref
+                studio.refreshReference()
             } catch { failed = true }
         }
     }
@@ -175,9 +185,11 @@ struct DrawingTools: View {
     var body: some View {
         let erase = studio.tool == .eraser
         VStack(spacing: 6) {
-            HStack(spacing: 5) {
-                ForEach(DrawingTool.allCases, id: \.self) { t in
-                    GlassIcon(t.rawValue, t.icon, selected: studio.tool == t) { studio.tool = t }
+            GlassEffectContainer(spacing: 9) {
+                HStack(spacing: 12) {
+                    ForEach(DrawingTool.allCases, id: \.self) { t in
+                        GlassIcon(t.rawValue, t.icon, selected: studio.tool == t) { studio.tool = t }
+                    }
                 }
             }
             HStack(spacing: 6) {
@@ -195,9 +207,7 @@ struct DrawingTools: View {
                 .accessibilityLabel(erase ? "Eraser width" : "Pen width")
                 .frame(width: compact ? 103 : 132)
             }
-            .opacity(studio.tool == .shape ? 0 : 1)
-            .allowsHitTesting(studio.tool != .shape)
-            .accessibilityHidden(studio.tool == .shape)
+
         }.onDisappear { studio.previewNib = false }
     }
 }
@@ -213,15 +223,18 @@ struct FilmInk: View, Animatable, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.draft == rhs.draft && lhs.revision === rhs.revision
             && lhs.width == rhs.width && lhs.zoom == rhs.zoom && lhs.shift == rhs.shift
+            && lhs.rotation == rhs.rotation
     }
     let width: CGFloat
     var zoom: CGFloat
     var shift: CGPoint
+    var rotation: CGFloat
 
-    var animatableData: AnimatablePair<CGFloat, CGPoint.AnimatableData> {
-        get { .init(zoom, shift.animatableData) }
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGPoint.AnimatableData> {
+        get { .init(.init(zoom, rotation), shift.animatableData) }
         set {
-            zoom = newValue.first
+            zoom = newValue.first.first
+            rotation = newValue.first.second
             shift.animatableData = newValue.second
         }
     }
@@ -231,6 +244,7 @@ struct FilmInk: View, Animatable, Equatable {
             context.drawLayer { layer in
                 layer.withCGContext { c in
                     c.translateBy(x: size.width / 2 + shift.x * width, y: size.height / 2 + shift.y * width * 1.25)
+                    c.rotate(by: rotation)
                     c.scaleBy(x: width * zoom, y: width * zoom * 1.25)
                     c.translateBy(x: -0.5, y: -0.5)
                     c.clip(to: CGRect(x: 0, y: 0, width: 1, height: 1))

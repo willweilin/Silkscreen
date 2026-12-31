@@ -4,12 +4,10 @@ import SwiftUI
 enum WayIn { case welcome, collection, bench }
 enum DrawingTool: String, CaseIterable {
     case pen = "Pen"
-    case shape = "Filled ellipse"
     case eraser = "Pixel eraser"
     var icon: String {
         switch self {
         case .pen: "pencil.tip"
-        case .shape: "circle.fill"
         case .eraser: "eraser"
         }
     }
@@ -39,6 +37,9 @@ enum Lesson: String, CaseIterable, Identifiable {
     var work = Impression()
     var collection: [StoredPrint] = []
     var guided = true
+    var mat = UserDefaults.standard.bool(forKey: "mat") {
+        didSet { UserDefaults.standard.set(mat, forKey: "mat") }
+    }
     var muted = UserDefaults.standard.bool(forKey: "silent") {
         didSet {
             UserDefaults.standard.set(muted, forKey: "silent")
@@ -49,9 +50,14 @@ enum Lesson: String, CaseIterable, Identifiable {
         didSet { UserDefaults.standard.set(lefty, forKey: "left") }
     }
     var pressure: CGFloat = 0.72
-    var penWidth: CGFloat = 0.012
+    var penWidth: CGFloat = 0.006
     var eraserWidth: CGFloat = 0.05
     var nibWidth: CGFloat { tool == .eraser ? eraserWidth : penWidth }
+    var photoRoute: PhotoRoute?
+    var showTutorial = false
+    var editingReference = false
+    var detail = false
+    @ObservationIgnored var referenceStart: Impression?
     var previewNib = false
     var draft: Mark?
     var viewport = FilmViewport()
@@ -77,7 +83,6 @@ enum Lesson: String, CaseIterable, Identifiable {
     var spray: CGPoint?
     var knife: CGPoint?
     @ObservationIgnored var screenRect: CGRect = .zero
-    var drips: [CGPoint] = []
     var drying = false
     @ObservationIgnored private var dryingTask: Task<Void, Never>?
     var mask: CGImage?
@@ -141,6 +146,14 @@ enum Lesson: String, CaseIterable, Identifiable {
         loadLibrary()
         withAnimation(easing) { page = .collection }
     }
+    func delete(_ id: UUID) {
+        do {
+            try io.sync {
+                try FileManager.default.removeItem(at: Archive.folder.appending(path: id.uuidString + ".silk"))
+            }
+            withAnimation(easing) { collection.removeAll { $0.id == id } }
+        } catch { issue = error.localizedDescription }
+    }
     func open(_ id: UUID) {
         do {
             let saved = try Archive.read(id)
@@ -162,9 +175,10 @@ enum Lesson: String, CaseIterable, Identifiable {
         self.guided = guided
         self.tool = .pen
         viewport = FilmViewport()
+        detail = false
         work = item
         refresh()
-        withAnimation(easing) { page = .bench }
+        withAnimation(.easeInOut(duration: 0.14)) { page = .bench }
     }
     func checkpoint() {
         undoStack.append(work)
@@ -190,11 +204,12 @@ enum Lesson: String, CaseIterable, Identifiable {
         lightTask?.cancel()
         dryingTask?.cancel()
         drying = false
-        drips = []
         sound.stop()
         exposing = false
         touching = false
         draft = nil
+        editingReference = false
+        referenceStart = nil
         previewNib = false
         gestureStage = nil
         raising = false
@@ -208,6 +223,25 @@ enum Lesson: String, CaseIterable, Identifiable {
     }
     func click(_ effect: StudioSound.Effect = .click) {
         if !muted { sound.play(effect) }
+    }
+    func editReference() {
+        referenceStart = work
+        withAnimation(easing) { editingReference = true }
+    }
+    func finishReference(remove: Bool = false) {
+        if remove { work.reference = nil }
+        if let start = referenceStart,
+            start.reference?.id != work.reference?.id || start.reference?.opacity != work.reference?.opacity
+                || start.reference?.placement != work.reference?.placement
+        {
+            undoStack.append(start)
+            if undoStack.count > 22 { undoStack.removeFirst() }
+            redoStack.removeAll()
+        }
+        referenceStart = nil
+        refreshReference()
+        withAnimation(easing) { editingReference = false }
+        save()
     }
     func setReference(_ reference: FilmReference?) {
         guard stage == .draw else { return }

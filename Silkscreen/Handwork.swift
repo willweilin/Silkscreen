@@ -3,7 +3,12 @@ import UIKit
 
 extension Studio {
     var instruction: String {
-        switch stage {
+        if editingReference {
+            return work.reference == nil
+                ? "Choose a reference image to place under the film."
+                : "Drag to move. Pinch and turn to fit. Tap Done to lock."
+        }
+        return switch stage {
         case .draw:
             work.film.motif == .sun
                 ? "Give the sun a few rays. Or draw something of your own."
@@ -69,13 +74,11 @@ extension Studio {
         origin = p
         last = p
         lastTime = CACurrentMediaTime()
-        raising = stage == .pull && p.y >= 1.002 + work.registration.y
+        raising = stage == .pull && work.blade > 0 && p.y >= 0.993 + work.registration.y
         if stage != .draw { checkpoint() }
         switch stage {
         case .draw:
-            draft = Mark(
-                points: [p], width: nibWidth, ellipse: tool == .shape,
-                brush: tool == .shape ? nil : tool == .pen ? .technical : .erase)
+            draft = Mark(points: [p], width: nibWidth, brush: tool == .pen ? .technical : .erase)
         case .rack:
             if p.y >= 0.84 { work.signature.append(Mark(points: [p], width: 0.004)) }
         case .stretch: originalY = work.tension
@@ -99,10 +102,6 @@ extension Studio {
 
     private func wash(_ p: CGPoint) {
         spray = p
-        if drips.last.map({ hypot($0.x - p.x, $0.y - p.y) >= 0.028 }) ?? true {
-            drips.append(p)
-            if drips.count > 16 { drips.removeFirst() }
-        }
         // A segment carries a full dose through its centre even when an entire stroke
         // arrives in one event. A resting nozzle builds coverage over successive ticks.
         let dose: CGFloat = p == last ? 0.7 : 1
@@ -252,7 +251,7 @@ extension Studio {
             lower()
         case .pull:
             if raising {
-                if work.lifted > 0.22 {
+                if work.lifted > 0.16 || (work.blade > 0 && abs(p.y - origin.y) < 0.012) {
                     lift()
                 } else {
                     withAnimation(easing) { work.lifted = 0 }
@@ -271,7 +270,6 @@ extension Studio {
         default: break
         }
         raising = false
-        if stage == .wash { withAnimation(.easeOut(duration: 0.64)) { drips = [] } }
         save()
     }
 }
@@ -289,13 +287,23 @@ struct TouchSurface: UIViewRepresentable {
         var inset: CGFloat
         weak var active: UITouch?
         var lastPencil = -10.0
-        private var pinch: (UITouch, UITouch, CGPoint, CGFloat, FilmViewport)?
-        private func pair(_ a: UITouch, _ b: UITouch) -> (CGPoint, CGFloat) {
-            let x = rawPoint(a)
-            let y = rawPoint(b)
+        private var pinch: (UITouch, UITouch, CGPoint, CGFloat, CGFloat, FilmViewport)?
+        private var movingPhoto: (CGPoint, FilmViewport)?
+        var space: CGSize {
+            let width = max(1, bounds.width - 2 * inset)
+            return CGSize(
+                width: max(1, (bounds.width - 12) / width), height: max(1, (bounds.height - 12) / (width * 1.25)))
+        }
+        private var editing: Bool { studio.editingReference && studio.stage == .draw }
+        private func target(_ touch: UITouch) -> CGPoint {
+            editing ? location(touch) : rawPoint(touch)
+        }
+        private func pair(_ a: UITouch, _ b: UITouch) -> (CGPoint, CGFloat, CGFloat) {
+            let x = target(a)
+            let y = target(b)
             return (
                 CGPoint(x: (x.x + y.x) / 2, y: (x.y + y.y) / 2),
-                max(0.001, hypot(x.x - y.x, (x.y - y.y) * 1.25))
+                max(0.001, hypot(x.x - y.x, (x.y - y.y) * 1.25)), atan2((y.y - x.y) * 1.25, y.x - x.x)
             )
         }
         init(studio: Studio, inset: CGFloat) {
@@ -340,23 +348,42 @@ struct TouchSurface: UIViewRepresentable {
                     if tips.count == 2, let a = tips.first, let b = tips.first(where: { $0 !== a }) {
                         studio.cancelHandwork()
                         active = nil
-                        let (centre, span) = pair(a, b)
-                        pinch = (a, b, centre, span, studio.viewport)
+                        movingPhoto = nil
+                        let (centre, span, angle) = pair(a, b)
+                        pinch = (
+                            a, b, centre, span, angle,
+                            editing ? studio.work.reference?.placement ?? FilmViewport() : studio.viewport
+                        )
                         return
                     }
                 }
                 guard active == nil, t.timestamp - lastPencil >= 0.45, t.majorRadius <= 43 else { return }
             }
             active = t
-            studio.begin(location(t), force: pressure(t))
+            if editing {
+                movingPhoto = (location(t), studio.work.reference?.placement ?? FilmViewport())
+            } else {
+                studio.begin(location(t), force: pressure(t))
+            }
         }
         override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-            if let (a, b, start, span, initial) = pinch, studio.stage == .draw {
-                let (centre, distance) = pair(a, b)
-                studio.viewport = initial.moving(from: start, to: centre, ratio: distance / span)
+            if let (a, b, start, span, angle, initial) = pinch, studio.stage == .draw {
+                let (centre, distance, turn) = pair(a, b)
+                let delta = atan2(sin(turn - angle), cos(turn - angle))
+                let next = initial.moving(
+                    from: start, to: centre, ratio: distance / span, angle: delta, space: space,
+                    detail: studio.detail, reference: editing)
+                if editing { studio.work.reference?.placement = next } else { studio.viewport = next }
                 return
             }
             guard let t = active, touches.contains(t) else { return }
+            if editing, let (start, original) = movingPhoto {
+                // Read stage and transform before taking a mutable access to work.
+                let mapped = location(t)
+                let next = original.moving(from: start, to: mapped, ratio: 1, reference: true)
+                studio.work.reference?.placement = next
+                return
+            }
             let samples =
                 studio.stage == .draw || studio.stage == .rack ? event?.coalescedTouches(for: t) ?? [t] : [t]
             for sample in samples { studio.drag(location(sample), force: pressure(sample)) }
@@ -365,6 +392,11 @@ struct TouchSurface: UIViewRepresentable {
             if let pair = pinch, touches.contains(pair.0) || touches.contains(pair.1) { pinch = nil }
             guard let t = active, touches.contains(t) else { return }
             if t.type == .pencil { lastPencil = t.timestamp }
+            if movingPhoto != nil {
+                movingPhoto = nil
+                active = nil
+                return
+            }
             studio.drag(location(t), force: pressure(t))
             studio.end(location(t))
             active = nil
@@ -372,6 +404,7 @@ struct TouchSurface: UIViewRepresentable {
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
             if let pair = pinch, touches.contains(pair.0) || touches.contains(pair.1) { pinch = nil }
             guard let t = active, touches.contains(t) else { return }
+            movingPhoto = nil
             studio.cancelHandwork()
             active = nil
         }

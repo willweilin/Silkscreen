@@ -10,7 +10,12 @@ extension View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var actionWidth: CGFloat? = nil
+}
+
 struct PrintButton: ButtonStyle {
+    @Environment(\.actionWidth) private var actionWidth
     let primary: Bool
     var large = false
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -27,7 +32,8 @@ struct PrintButton: ButtonStyle {
             .foregroundStyle(primary ? Color.white : Color.graphite)
             .padding(.horizontal, large ? 34 : textSize.isAccessibilitySize ? 14 : 17)
             .padding(.vertical, 7)
-            .frame(minHeight: large ? 54 : 42)
+            .frame(width: actionWidth)
+            .frame(minHeight: large ? 62 : 50)
             .background {
                 if opaque { Capsule().fill(primary ? Color.studioRed : .white).stroke(.black.opacity(0.4)) }
             }
@@ -54,11 +60,11 @@ struct GlassIcon: View {
     var body: some View {
         Button(action: action) {
             Label(title, systemImage: symbol).labelStyle(.iconOnly)
-                .font(.system(size: 18, weight: .semibold))
-                .frame(width: 22, height: 24)
+                .font(.system(size: 22, weight: .semibold))
+                .frame(width: 50, height: 50)
                 .contentTransition(.symbolEffect(.replace))
         }
-        .buttonStyle(.glass(.regular.tint(selected ? .studioRed : nil).interactive()))
+        .buttonStyle(GlassIconPress(selected: selected))
         .foregroundStyle(selected ? .white : Color.graphite)
         .buttonBorderShape(.circle)
         .controlSize(.regular)
@@ -68,6 +74,19 @@ struct GlassIcon: View {
     }
 }
 
+struct GlassIconPress: ButtonStyle {
+    let selected: Bool
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .glassEffect(.regular.tint(selected ? .studioRed : nil).interactive(), in: .circle)
+            .scaleEffect(configuration.isPressed && !reduce ? 0.90 : 1)
+            .animation(.snappy(duration: 0.2), value: configuration.isPressed)
+            .opacity(enabled ? 1 : 0.42)
+            .contentShape(Circle())
+    }
+}
 struct PrintSheet: View {
     var image: CGImage?
     var body: some View {
@@ -195,48 +214,6 @@ struct RegistrationMarks: View {
     }
 }
 
-struct Rinse: View {
-    var at: CGPoint
-    var reduced: Bool
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 45, paused: reduced)) { time in
-            Canvas { ctx, s in
-                let tick = time.date.timeIntervalSinceReferenceDate
-                let w = s.width
-                let h = s.height
-                let x = at.x * w
-                let y = at.y * h
-                let mist = CGRect(x: x - w * 0.22, y: y - w * 0.22, width: w * 0.44, height: w * 0.44)
-                ctx.fill(
-                    Path(ellipseIn: mist),
-                    with: .radialGradient(
-                        .init(colors: [.white.opacity(0.44), .cyan.opacity(0.02)]), center: .init(x: x, y: y),
-                        startRadius: 0, endRadius: w * 0.22))
-                for n in 0..<84 {
-                    let f = (tick * 2.4 + Double(n) * 0.328).truncatingRemainder(dividingBy: 1)
-                    let a = Double(n) * 2.39996
-                    let pt = CGPoint(
-                        x: x + w * cos(a) * 0.197 * f, y: y + w * (0.14 * (1 - f) + sin(a) * 0.185 * f))
-                    let r = 0.6 + f * 1.65
-                    ctx.fill(
-                        Path(ellipseIn: .init(x: pt.x, y: pt.y, width: r, height: r * 1.48)),
-                        with: .color(.white.opacity(0.8 - f * 0.33)))
-                    if n % 5 == 0 {
-                        var drip = Path()
-                        let dy = min(h + 6, pt.y + f * f * 0.48 * h)
-                        drip.move(to: .init(x: pt.x, y: dy - 12))
-                        drip.addLine(to: .init(x: pt.x + 1, y: dy))
-                        ctx.stroke(
-                            drip, with: .color(.white.opacity(0.37)),
-                            style: .init(lineWidth: 1.45, lineCap: .round))
-                    }
-                }
-            }
-        }
-        .clipped()
-    }
-}
-
 struct ExposureBox: View {
     var closed: Bool
     var running: Bool
@@ -331,32 +308,6 @@ struct BoxLid: View {
                 .frame(width: 90, height: 13).padding(.bottom, 15)
             }
             .shadow(color: .black.opacity(0.32), radius: 5, y: 4)
-    }
-}
-
-struct Runoff: View {
-    let drop: CGPoint
-    let order: Int
-    let reduced: Bool
-    @State private var fallen = false
-    var body: some View {
-        GeometryReader { g in
-            let size = g.size
-            let dx = sin(Double(order) * 4.28) * 0.115
-            let d = 0.052 * CGFloat(order % 4 + 1)
-            Capsule().fill(
-                LinearGradient(
-                    colors: [.clear, .white.opacity(0.34), .cyan.opacity(0.55)], startPoint: .top,
-                    endPoint: .bottom)
-            )
-            .frame(width: CGFloat(2 + order % 3), height: size.height * d)
-            .position(x: size.width * (drop.x + dx), y: size.height * (drop.y + (fallen ? 0.27 : 0.01)))
-            .opacity(fallen ? 0 : 1)
-            .onAppear {
-                withAnimation(.easeIn(duration: reduced ? 0.1 : 0.66 + d)) { fallen = true }
-            }
-        }
-        .allowsHitTesting(false)
     }
 }
 

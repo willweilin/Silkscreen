@@ -79,8 +79,8 @@ private nonisolated final class StudioOutput: @unchecked Sendable {
         if engine?.isRunning == true { return source }
         do {
             let session = AVAudioSession.sharedInstance()
-            // Ambient mixes with existing audio and follows the Silent switch.
-            try session.setCategory(.ambient, mode: .default)
+            // Keep workshop sounds independent of the ringer and mix with existing audio.
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try session.setActive(true)
             guard !session.currentRoute.outputs.isEmpty, session.sampleRate > 0 else { return nil }
             let graph = AVAudioEngine()

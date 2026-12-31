@@ -204,11 +204,11 @@ struct StudioGuide: View {
     @State private var own = false
     @State private var info = false
     var body: some View {
-        Drawer(title: "In the studio") {
+        Drawer(title: "Settings") {
             Text(studio.instruction).font(.headline)
             if studio.stage == .draw {
                 Text(
-                    "Add a reference to trace. Pinch to zoom, slide two fingers to move the film, or tap the zoom percentage to fit. Adjust the pen or pixel eraser below its icon."
+                    "Add a reference to trace. Pinch and turn with two fingers to position the film. Use the magnifier for close work and the inward arrows to fit. In Reference, drag, pinch and turn the image, then tap Done."
                 )
             }
             if studio.stage == .wash && studio.work.press.washProgress < 0.99 {
@@ -227,6 +227,7 @@ struct StudioGuide: View {
                     Text("The blade stopped before the end of the stencil. Lower it again and continue.")
                 }
             }
+            Toggle("Cutting mat", isOn: $studio.mat)
             Toggle("Show guidance", isOn: $studio.guided)
             Toggle("Left-handed tools", isOn: $studio.lefty)
             if studio.stage != .kept && studio.stage != .compare {
@@ -242,7 +243,7 @@ struct StudioGuide: View {
                     Text("Example").tag(false)
                     Text("My design").tag(true)
                 }.pickerStyle(.segmented).disabled(!studio.hasInk)
-                LazyVGrid(columns: [.init(.adaptive(minimum: 96, maximum: 146))], spacing: 18) {
+                LazyVGrid(columns: [.init(.adaptive(minimum: 82, maximum: 146), spacing: 6)], spacing: 18) {
                     ForEach(Lesson.allCases) { lesson in
                         Button {
                             studio.practice(lesson, own: own)

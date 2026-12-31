@@ -105,3 +105,41 @@ struct FilmToolTests {
         #expect(CFEqual(clean.dataProvider?.data, traced.dataProvider?.data))
     }
 }
+
+@MainActor
+struct StudioDepthTests {
+    @Test func shadersCompile() throws {
+        _ = try WetSurface.Resources()
+    }
+    @Test func referenceAndSheetStayTogether() throws {
+        let studio = Studio()
+        studio.choose(.blank)
+        studio.editReference()
+        let data = try #require(UIImage(cgImage: Film().mask(600)).pngData())
+        studio.work.reference = try FilmReference(data)
+        let anchor = CGPoint(x: 0.37, y: 0.31)
+        let shifted = CGPoint(x: 0.6, y: 0.4)
+        let placement = FilmViewport().moving(from: anchor, to: shifted, ratio: 2.3, angle: 0.46, reference: true)
+        studio.work.reference?.placement = placement
+        studio.finishReference()
+        #expect(!studio.editingReference)
+        let screen = FilmViewport().moving(
+            from: anchor, to: shifted, ratio: 6.2, angle: 0.58, space: .init(width: 1.8, height: 1.2),
+            detail: false)
+        let p = screen.screenPoint(shifted)
+        let film = screen.filmPoint(.init(x: p.x + 0.5, y: p.y + 0.5))
+        let photo = placement.filmPoint(film)
+        #expect(abs(photo.x - anchor.x) < 0.00001 && abs(photo.y - anchor.y) < 0.00001)
+        for x: CGFloat in [0, 1] {
+            for y: CGFloat in [0, 1] {
+                let corner = screen.screenPoint(.init(x: x, y: y))
+                #expect(abs(corner.x) <= 0.90001 && abs(corner.y) <= 0.60001)
+            }
+        }
+        studio.editReference()
+        studio.finishReference(remove: true)
+        #expect(studio.work.reference == nil)
+        studio.undo()
+        #expect(studio.work.reference?.placement == placement)
+    }
+}

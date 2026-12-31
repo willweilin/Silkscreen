@@ -117,7 +117,7 @@ struct WallView: View {
                         ProgressView().tint(.white)
                     } else {
                         ViewThatFits(in: .horizontal) {
-                            Label("4K PNG", systemImage: "square.and.arrow.up").fixedSize()
+                            Label("Share", systemImage: "square.and.arrow.up").fixedSize()
                             Image(systemName: "square.and.arrow.up").frame(width: 26)
                         }
                     }
@@ -125,7 +125,7 @@ struct WallView: View {
             }
             .buttonStyle(.glassProminent)
             .disabled(preparing)
-            .accessibilityLabel("Share 4K PNG with current frame")
+            .accessibilityLabel("Share framed print")
         }
         .font(.headline)
         .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 4)

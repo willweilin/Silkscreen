@@ -4,6 +4,11 @@ struct WorkSurface: View {
     @Bindable var studio: Studio
     let space: Namespace.ID
     let width: CGFloat
+    var canvasSize: CGSize = .zero
+    var workspace: CGSize {
+        if stage == .draw && canvasSize != .zero { return canvasSize }
+        return .init(width: width * 1.128, height: width * 1.469)
+    }
     var height: CGFloat { width * 1.215 }
     var rail: CGFloat { width * 0.07 }
     var w: CGFloat { width * 0.86 }
@@ -44,6 +49,12 @@ struct WorkSurface: View {
                 }
                 if stage == .paper || stage == .lower || stage == .pull || stage == .reveal { stops }
                 liftedScreen
+                if stage == .pull && item.blade > 0.001 && item.lifted < 0.05 && !studio.touching {
+                    RailGrip().offset(
+                        x: item.registration.x * w, y: height / 2 + w * 0.042 + item.registration.y * h
+                    )
+                    .transition(.opacity.combined(with: .offset(y: 6)))
+                }
                 if stage == .position || stage == .peel {
                     Acetate(image: studio.mask, sheen: item.film.offset.x * 2 + 0.15, isShadow: true)
                         .frame(width: w, height: h)
@@ -63,8 +74,8 @@ struct WorkSurface: View {
                 if stage == .position && studio.guided { crossSection }
             }
             if stage != .closed && stage != .kept {
-                TouchSurface(studio: studio, inset: rail + width * 0.064)
-                    .frame(width: width * 1.128, height: width * 1.469)
+                TouchSurface(studio: studio, inset: (workspace.width - w) / 2)
+                    .frame(width: workspace.width, height: workspace.height)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Work surface")
                     .accessibilityValue(studio.instruction)
@@ -74,6 +85,12 @@ struct WorkSurface: View {
             }
         }
         .frame(width: width, height: height)
+        .onChange(of: canvasSize) { _, _ in
+            if stage == .draw {
+                studio.viewport = FilmViewport()
+                studio.detail = false
+            }
+        }
         .onGeometryChange(
             for: CGRect.self,
             of: { proxy in
@@ -95,21 +112,40 @@ struct WorkSurface: View {
             ZStack {
                 if !item.films.isEmpty { PrintSheet(image: studio.paper).opacity(0.27) }
                 if let image = studio.referenceImage, let ref = item.reference {
+                    let placed = ref.placement ?? FilmViewport()
+                    let factor = min(w / CGFloat(image.width), h / CGFloat(image.height))
                     Image(decorative: image, scale: 1).resizable().interpolation(.high)
-                        .scaledToFit().opacity(ref.opacity)
+                        .frame(width: CGFloat(image.width) * factor, height: CGFloat(image.height) * factor)
+                        .background(.white)
+                        .opacity(ref.opacity)
+                        .overlay {
+                            if studio.editingReference {
+                                Rectangle().stroke(
+                                    Color.studioRed,
+                                    style: StrokeStyle(lineWidth: 1.5 / placed.scale, dash: [6, 5]))
+                            }
+                        }
+                        .rotationEffect(.radians(placed.rotation))
+                        .scaleEffect(placed.scale)
+                        .offset(x: w * placed.pan.x, y: h * placed.pan.y)
                 }
-                Acetate(image: nil, sheen: studio.touching ? 0.41 : 0)
+                Acetate(image: nil, sheen: 0)
+                    .background(.white.opacity(0.31))
                     .matchedGeometryEffect(id: "film", in: space)
             }
             .frame(width: w, height: h)
+            .rotationEffect(.radians(view.rotation))
             .scaleEffect(view.scale)
             .offset(x: w * view.pan.x, y: h * view.pan.y)
 
             ZStack {
-                FilmInk(film: item.film, revision: studio.mask, width: w, zoom: view.scale, shift: view.pan)
-                    .equatable()
+                FilmInk(
+                    film: item.film, revision: studio.mask, width: w, zoom: view.scale, shift: view.pan,
+                    rotation: view.rotation
+                )
+                .equatable()
                 if let draft = studio.draft {
-                    FilmInk(draft: draft, width: w, zoom: view.scale, shift: view.pan)
+                    FilmInk(draft: draft, width: w, zoom: view.scale, shift: view.pan, rotation: view.rotation)
                         .blendMode(draft.brush == .erase ? .destinationOut : .normal)
                 }
             }.compositingGroup()
@@ -121,12 +157,13 @@ struct WorkSurface: View {
                     .overlay { Circle().stroke(.white, lineWidth: 0.75) }
                     .frame(width: diameter, height: diameter)
                     .offset(
-                        x: position.map { (($0.x - 0.5) * view.scale + view.pan.x) * w } ?? 0,
-                        y: position.map { (($0.y - 0.5) * view.scale + view.pan.y) * h } ?? 0
+                        x: position.map { view.screenPoint($0).x * w } ?? 0,
+                        y: position.map { view.screenPoint($0).y * h } ?? 0
                     )
                     .allowsHitTesting(false)
             }
-        }.frame(width: width * 1.128, height: width * 1.469).clipped()
+        }.frame(width: workspace.width, height: workspace.height).clipped().matchedGeometryEffect(
+            id: "sheet-\(item.id)", in: space)
     }
 
     private var finished: some View {
@@ -211,73 +248,59 @@ struct WorkSurface: View {
         let floated = stage == .paper || stage == .lower || stage == .flood
         return ZStack {
             ZStack {
-                if stage == .stretch {
-                    ZStack {
-                        LinearGradient(
-                            colors: [
-                                Color(white: 0.9), Color(white: 0.73), Color(white: 0.971), Color(white: 0.78),
-                            ], startPoint: .topLeading, endPoint: .bottomTrailing)
-                        SilkWeave(tension: item.tension)
-                    }
-                    .frame(width: w, height: h * item.tension)
-                    .overlay(alignment: .bottom) {
-                        Capsule().fill(
-                            .linearGradient(colors: [.gray, .white, .gray], startPoint: .top, endPoint: .bottom)
-                        )
-                        .frame(height: 8).shadow(radius: 3, y: 3)
-                    }
-                    .offset(y: -h * (1 - item.tension) / 2)
-                } else {
-                    if !register {
-                        Color(white: 0.93).opacity(studio.light ? 0 : 0.36)
-                    }
-                    if let mesh = studio.mesh {
-                        Image(decorative: mesh, scale: 1).resizable().interpolation(.high)
-                            .opacity(register ? 0.28 : 1)
-                    }
-                    SilkWeave(blade: item.blade, force: studio.flex)
-                    if register {
-                        if let image = studio.mask {
-                            Image(decorative: image, scale: 1).resizable().renderingMode(.template)
-                                .foregroundStyle(item.ink.color.opacity(0.79))
-                                .offset(x: item.film.offset.x * w, y: item.film.offset.y * h)
+                ZStack {
+                    if stage == .stretch {
+                        ZStack {
+                            LinearGradient(
+                                colors: [
+                                    Color(white: 0.9), Color(white: 0.73), Color(white: 0.971), Color(white: 0.78),
+                                ], startPoint: .topLeading, endPoint: .bottomTrailing)
+                            SilkWeave(tension: item.tension)
                         }
-                        RegistrationMarks(tint: offset == .zero ? .green : .studioRed)
-                    }
-                    if stage == .wash {
-                        ForEach(Array(studio.drips.enumerated()), id: \.offset) { index, drop in
-                            Runoff(drop: drop, order: index, reduced: studio.reduced)
-                                .transition(.opacity)
-                        }
-                        if let at = studio.spray { Rinse(at: at, reduced: studio.reduced) }
-                    }
-                    if studio.drying {
-                        DryingSheen(reduced: studio.reduced)
-                    }
-                    if stage == .coat && studio.touching {
-                        Rectangle().fill(
-                            .linearGradient(
-                                colors: [.clear, .white.opacity(0.53), .clear], startPoint: .top, endPoint: .bottom
+                        .frame(width: w, height: h * item.tension)
+                        .overlay(alignment: .bottom) {
+                            Capsule().fill(
+                                .linearGradient(
+                                    colors: [.gray, .white, .gray], startPoint: .top, endPoint: .bottom)
                             )
-                        )
-                        .frame(width: w * 1.04, height: max(3, h * 0.017))
-                        .offset(x: (item.coater.x - 0.5) * w, y: h * (item.coater.y - 0.5))
-                    }
-                    if stage == .pull || stage == .flood {
-                        Rectangle().fill(
-                            .linearGradient(
-                                colors: [.clear, .black.opacity(0.13), .white.opacity(0.43), .clear],
-                                startPoint: .top, endPoint: .bottom)
-                        )
-                        .frame(height: h * 0.044)
-                        .offset(y: (item.blade - 0.5) * h)
-                        .opacity(studio.flex)
+                            .frame(height: 8).shadow(radius: 3, y: 3)
+                        }
+                        .offset(y: -h * (1 - item.tension) / 2)
+                    } else {
+                        if !register {
+                            Color(white: 0.93).opacity(studio.light ? 0 : 0.36)
+                        }
+                        if let mesh = studio.mesh {
+                            Image(decorative: mesh, scale: 1).resizable().interpolation(.high)
+                                .opacity(register ? 0.28 : 1)
+                        }
+                        SilkWeave(blade: item.blade, force: studio.flex)
+                        if register {
+                            if let image = studio.mask {
+                                Image(decorative: image, scale: 1).resizable().renderingMode(.template)
+                                    .foregroundStyle(item.ink.color.opacity(0.79))
+                                    .offset(x: item.film.offset.x * w, y: item.film.offset.y * h)
+                            }
+                            RegistrationMarks(tint: offset == .zero ? .green : .studioRed)
+                        }
+                        if [.wash, .coat, .pull, .bead, .flood, .paper, .lower, .reveal].contains(stage) {
+                            WetSurface(studio: studio).allowsHitTesting(false)
+                        }
+                        if studio.drying { DryingSheen(reduced: studio.reduced) }
                     }
                 }
+                .frame(width: w, height: h)
+                .clipped()
+                .overlay {
+                    Rectangle().strokeBorder(.black.opacity(0.44), lineWidth: w * 0.016)
+                        .blur(radius: w * 0.015).offset(x: w * 0.008, y: w * 0.016).clipped()
+                }
+                WoodenRailFrame()
             }
-            .frame(width: w, height: h)
-            .clipped()
-            WoodenRailFrame()
+            .frame(width: width, height: height)
+            .rotation3DEffect(
+                .degrees(studio.reduced ? 0 : 85 * up), axis: (x: 1, y: 0, z: 0), anchor: .top, perspective: 0)
+            FrameDepth(lift: studio.reduced ? 0 : up)
         }
         .frame(width: width, height: height)
         .compositingGroup()
@@ -285,9 +308,6 @@ struct WorkSurface: View {
         .shadow(
             color: .black.opacity(0.17 + up * 0.05), radius: (floated ? 14 : 6) + up * 15, x: 4 + up * 13,
             y: (floated ? 13 : 6) + up * 21
-        )
-        .rotation3DEffect(
-            .degrees(studio.reduced ? 0 : 87.5 * up), axis: (x: 1, y: 0, z: 0), anchor: .top, perspective: 0.125
         )
         .opacity(studio.reduced ? 1 - up : 1)
         .offset(x: offset.x * w, y: offset.y * h)
@@ -305,36 +325,31 @@ struct WorkSurface: View {
                 .transition(travel)
         }
         if stage == .pull || stage == .flood {
-            Squeegee(ink: item.ink.color, flex: studio.flex, load: max(0.18, item.press.bead))
+            Squeegee(ink: item.ink.color, flex: studio.flex, load: max(0.08, item.press.bead * 0.32))
                 .frame(width: w * 0.992, height: w * 0.248)
                 .scaleEffect(y: 0.71, anchor: .bottom)
-                .offset(x: item.registration.x * w, y: h * (item.blade - 0.5 + item.registration.y) - w * 0.124)
+                .rotationEffect(.degrees(stage == .flood ? 180 : 0))
+                .offset(
+                    x: item.registration.x * w,
+                    y: h * (item.blade - 0.5 + item.registration.y) + w * (stage == .flood ? 0.124 : -0.124)
+                )
                 .opacity(1 - min(1, item.lifted * 6))
                 .transition(travel)
         }
         if stage == .wash, let p = studio.spray {
-            SprayHead()
-                .frame(width: w * 0.089, height: w * 0.2136)
-                .rotationEffect(.degrees(studio.lefty ? 25 : -25))
-                .offset(
-                    x: w * (min(0.93, max(0.07, p.x)) - 0.5 + (studio.lefty ? -0.06 : 0.06)),
-                    y: h * (min(p.y, 0.865) - 0.5) + w * 0.134
-                )
+            RinseHose(pose: NozzlePose(p, lefty: studio.lefty), lefty: studio.lefty)
+                .frame(width: w, height: h)
                 .transition(.opacity)
         }
         if stage == .bead {
             Capsule().strokeBorder(style: StrokeStyle(lineWidth: 1.4, dash: [5, 4]))
+                .opacity(studio.knife == nil ? 1 : 0)
                 .foregroundStyle(.white.opacity(0.86))
                 .frame(width: w * 0.88, height: w * 0.072)
                 .offset(y: h * 0.435)
             if let p = studio.knife {
                 let x = min(1.04, max(-0.04, p.x))
                 let y = min(1, max(0, p.y))
-                if p.y > 0.72 && x > 0 && x < 1 {
-                    Capsule().fill(item.ink.color.gradient)
-                        .frame(width: w * max(0.08, abs(p.x - studio.origin.x)), height: w * 0.042)
-                        .offset(x: w * ((p.x + studio.origin.x) / 2 - 0.5), y: h * 0.435)
-                }
                 PaletteKnife(ink: item.ink.color, load: 1)
                     .frame(width: w * 0.066, height: w * 0.264)
                     .rotationEffect(.degrees(studio.lefty ? 63 : -63))
