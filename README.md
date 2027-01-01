@@ -1,4 +1,4 @@
-# Silkscreen 1.0 · Build 5
+# Silkscreen
 
 Silkscreen is an iPad screen-printing studio. Open **Silkscreen.xcodeproj** in Xcode 27.3, select **Silkscreen** and choose an iPad running iPadOS 26 or later. The simulator supports the studio and the room preview. Live wall placement needs a compatible iPad with a camera. The source ZIP omits the developer team. Select a team for a device build from the ZIP.
 
