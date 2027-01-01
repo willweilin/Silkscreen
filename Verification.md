@@ -1,37 +1,35 @@
-# Silkscreen 1.0 verification
+# Silkscreen 1.0 · Build 5 verification
 
-## Scope
-
-On 31 December 2026 Xcode 27.3 built the signed Release version of Silkscreen 1.0, build 4. The app passed code signature verification. Apple's device tools reported the app installed and running on the connected 12.9-inch iPad Pro (5th generation). Development provisioning expires on 7 January 2027. The source ZIP omits the local signing team, user state and rendered proofs.
-
-The interaction checks use an iPad Pro 11-inch simulator with iPadOS 27.3. Each UI test creates a separate directory for prints. The device checks cover installation and launch. The simulator checks cover the interactions below.
+January 1, 2027 · Xcode 27.3 · iPad Pro 11-inch (M5) Simulator · iPadOS 27.3
 
 ## Results
 
-All 37 distinct tests in the project passed across the verification runs on 31 December 2026. Build 4 passed 25 Swift Testing cases, five XCTest layout and photo cases, and three UI flows for practice, photo layers and a saved colour copy. The remaining four UI flows passed on build 3. They covered a full edition, tutorial and bench, the drawing tools, and the alternate controls with rotation and sharing. An earlier portrait practice run could not reach the sixth practice button. The grid now fits all six at the tested width. The updated test scrolls to the section, selects My design and checks the comparison.
+The complete simulator suite passed all 52 tests with no skipped tests. It includes 44 Swift Testing cases, two hosted layout checks and six XCUITest walkthroughs. A separate photo-picker check passed using a tutorial photograph imported into the simulator. The portable suite excludes that photo-library fixture. Each walkthrough uses its own temporary collection of prints.
 
-Two additional one-off simulator checks used an Earth in Sight PNG in the simulator photo library. Those checks are excluded from the portable tests to avoid depending on anyone's library. The file importer was not separately exercised.
+The signed Release build passed code signature verification. Apple’s device tools confirmed that version 1.0, build 5 was installed over build 4 on the connected 12.9-inch iPad Pro. The development profile expires on January 7, 2027 at 03:21 UTC. The iPad was locked during the launch attempt, so a physical launch is unverified.
 
-## Scenarios
+The source ZIP omits signing identities, user settings, test results and proof images. A clean extraction built the app, unit tests and UI tests with signing disabled. To rerun the suite, open the project in Xcode, select the Silkscreen scheme and an iPad simulator, then choose Product → Test. Open a test result to inspect its attached screenshots.
 
-- **Photo print** — Select an example, switch to a two-tone proof, print black, change an ink, print the colour screens and save. Reopen a saved black print, choose Colour a copy and verify both editions remain on the bench. Check the luminance threshold, repeatable grain, mask orientation, hidden inks, compressed round trip and the original black deposit. Render the three studies at 3277 × 4096 pixels. A separate simulator check imported a test image through Photos, changed threshold and grain, used it as editable film, erased a stroke and verified the earlier drawing remained a separate draft.
-- **Drawing** — Pinch into detail, change the nib width, draw, erase through part of the line, undo, redo, fit and mount. Test small taps and the final erased dot. Check the nib preview, eraser and transformed reference in narrow and high-zoom layouts. A separate simulator run used the Photos picker with a test image, changed opacity, moved and turned the reference, drew on it, rotated the locked film, mounted, undid and removed the reference.
-- **Bench and tutorial** — Swipe and advance through the workshop, start the tutorial print, return to the bench, reopen the draft and drag it to the trash. Cancel in the confirmation alert and verify the print remains. This interaction check does not confirm permanent deletion.
-- **Wet surfaces** — Build the Metal compute and render pipelines. Review recorded simulator frames during rinsing, loading, pulling and lifting. The simulation uses a height field, lit droplets, relief shading and projected frame edges. Physical fluid accuracy and a sustained frame rate on the device have not been measured.
-- **First print** — Add an off-centre mark. Stretch, coat, expose, rinse, check against light, ink and flood. Begin the pull on the wood above the screen, stop partway, lift by dragging the lower rail, lower and continue. Print blue on top, sign, save, change the mat, relaunch, reuse the sun and choose forest green.
-- **Personal design and practice** — Open a blank studio. Select the rotating orbital design, choose its angle, enter Two pulls, compare a short and a full impression, and return to the editable design.
-- **Alternative input** — Use the tap controls to stretch, coat, rinse, flood and pull. Rotate after lifting the frame. Save the print and request the 4K PNG through the system share sheet.
-- **Window sizes** — Host one partial print in a 728 × 568, 568 × 728 and 340 × 660 point workspace. Lift the screen, then check the narrow reveal and larger accessibility text. Compare the sheet ID, deposited ink, blade position, bounds and aspect ratio.
-- **Materials** — Check bare mesh, soft residue, a complete spray sweep delivered in just one motion event, a partly opaque film, pressure, ink supply, another pass, another sheet, 723 small pull updates against a single large one, repeated lifts, interrupted gestures, undo, a binary save and reload, and preservation of an imperfect screen.
-- **Export** — Verify the PNG dimensions and sample the expected pixels of an off-centre ray after both position transforms. Exercise all frame finishes and mat combinations. The bare paper has 3277 × 4096 pixels. Oak with a mat uses 3409 × 4096 pixels. The app does not export the bench, interface or temporary screen shadows.
+## Interaction checks
 
-## Reproducing the checks
+| Task | What the check covered |
+| --- | --- |
+| Start a film | Open a blank film, try Fill on an open shape, pinch without drawing, change the width, draw, erase a strip, undo, redo and mount. Separate pixel checks cover a closed outline and an opening cut by the eraser. |
+| Trace an image | Choose an image in Photos, change opacity, turn and move it beyond the film, lock it, trace, turn the sheet, mount, undo and remove the photo. Test that further layers and fresh sheets retain placement and that exports exclude the reference. |
+| Make an edition | Use the tutorial sun. Stretch, coat, position, close and expose. Peel, drag the hose from its dock, rinse, lift the pot lid, place ink and flood. Start a pull, lift early, lower and continue. Add waves, sign, save, frame, reopen after relaunch and reuse a screen. |
+| Leave a gap | Offset the coater, stop, inspect the missed edge and coat again. Use a shifted second screen, leave the middle of the ink line clear, interrupt the flood and finish it. Confirm a full stroke leaves the dry lane visible and explains the gap. |
+| Practice | Long-press New Print, choose Earth in Sight, set an angle, compare a short pull and a full pull, then return to the original film. |
+| Share | Rotate the simulator during the workflow, save a practice copy, reopen it and wait for the system share actions. The test stops before sending a file. |
+| Manage prints | Swipe the tutorial, resume a draft and return to the bench. A quick drag leaves the draft alone. A long press and drag reveals the deletion confirmation. Cancel to retain the print. |
 
-Choose Product → Test in Xcode with an iPad simulator selected. The UI tests retain screenshots in the Xcode test report. The layout test also attaches its five captures. The Proofs folder contains five renders from the app. Sun and Water and Earth in Sight use vector stencils. Noon, Hibiscus and Coast Road use the photo workflow. The three study images that drive the interactive examples are bundled with the source.
+## Visual and rendering checks
 
-## Hands-on checks still needed
+- Inspected simulator screenshots and motion samples for frame corners, the tilted UV bed, the hose and jet, the pot lid, the two passes, the lift and the wall preview. The studio uses projected geometry and a finite-grid ink model with Metal surface effects.
+- Window checks include 340-point width, portrait and landscape, increased text size, zoomed drawing, nib preview, erasing and reference editing. They verify that the workspace preserves the same print and partial deposit through layout changes.
+- The Metal test closes the valve after five frames, checks downward travel and measures less than 2% of initial water mass after 60 frames. Further tests cover ink conservation, short regrips at a rail, shifted ink placement, undo, storage, pen pressure and the sound model’s pitch and gain.
+- Decoded PNGs measure 3277 × 4096 for bare paper and 3409 × 4096 for the default oak frame with mat. Other checks exercise all frame and mat choices, thumbnail consistency, paper texture, signature bounds and a 22-character wide title.
+- Xcode emitted simulator framework diagnostics including an internal UIKit context-menu warning. The menu opened and selected the station. The Release build also reported skipped App Intents metadata extraction. Silkscreen does not use App Intents.
 
-- In a well-lit room, open a saved print, select **On my wall → View in AR**, allow camera access, scan a textured vertical wall and tap to place it. Check the scale against a measured span. The simulator only supports the studio wall preview.
-- Use a pressure-sensitive Apple Pencil with a resting palm. Compare the rubber flex and deposit with a finger, and verify the pressure slider. Measure sustained frame rate with Instruments during slow and fast pulls.
-- Verify the studio sounds with the iPad silenced and independently with the in-app mute enabled. First launch in airplane mode was not measured. Test VoiceOver navigation, reduced transparency and increased contrast on the iPad.
-- Time a new artist without prompting. Ask them to predict where the ink will pass before the first pull. The automated duration includes simulator and test-runner delays and cannot establish a first-time artist's completion time.
+## Physical checks still open
+
+Simulator tests cannot establish how a Pencil feels, how the iPad speakers respond to different speeds or the silent switch, or how the camera tracks a real wall. AR placement, physical scale and capture together with the camera scene still need a compatible unlocked iPad in a room. The walkthroughs use scripted input and visual review. They do not measure how quickly an unfamiliar artist learns the process.

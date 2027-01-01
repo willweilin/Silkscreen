@@ -22,80 +22,50 @@ private struct Drawer<Content: View>: View {
     }
 }
 
-struct Designs: View {
+struct StationAngle: View {
     @Bindable var studio: Studio
     @State private var angle: CGFloat = 0
-    @State private var selected: Motif?
     @State private var spinning = false
     @State private var preview: CGImage?
     @Environment(\.accessibilityReduceMotion) var reduced
     @State private var ocean = Film(motif: .ocean).mask(620)
     @State private var land = Film(motif: .land).mask(620)
     var body: some View {
-        Drawer(title: selected == nil ? "Choose a film" : "Earth in Sight") {
-            if selected == nil {
-                Text("Start with a design and make it your own. Undo brings your last film back.")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                LazyVGrid(columns: [.init(.adaptive(minimum: 102, maximum: 168), spacing: 18)], spacing: 22) {
-                    ForEach([Motif.sun, .orbit, .waves, .sprig, .spark, .blank]) { motif in
-                        Button {
-                            if motif == .orbit {
-                                selected = motif
-                                spinning = !reduced
-                            } else {
-                                studio.choose(motif)
-                                studio.showMotifs = false
-                            }
-                        } label: {
-                            VStack {
-                                Acetate(image: Film(motif: motif).mask(350))
-                                    .aspectRatio(0.8, contentMode: .fit)
-                                Text(motif.rawValue).font(.footnote.bold())
-                            }
-                        }.buttonStyle(PhysicalPress())
-                    }
+        Drawer(title: "Earth in Sight") {
+            VStack(spacing: 15) {
+                ZStack {
+                    Color(red: 0.995, green: 0.983, blue: 0.959)
+                    Image(decorative: preview ?? Film(motif: .orbit).mask(620), scale: 1).resizable()
+                    Image(decorative: ocean, scale: 1).resizable().renderingMode(.template).foregroundStyle(
+                        Pigment.blue.color)
+                    Image(decorative: land, scale: 1).resizable().renderingMode(.template).foregroundStyle(
+                        Pigment.all[3].color)
                 }
-            } else {
-                VStack(spacing: 15) {
-                    ZStack {
-                        Color(red: 0.995, green: 0.983, blue: 0.959)
-                        Image(decorative: preview ?? Film(motif: .orbit).mask(620), scale: 1).resizable()
-                        Image(decorative: ocean, scale: 1).resizable().renderingMode(.template).foregroundStyle(
-                            Pigment.blue.color)
-                        Image(decorative: land, scale: 1).resizable().renderingMode(.template).foregroundStyle(
-                            Pigment.all[3].color)
+                .frame(width: 221, height: 276.25).sheetShadow()
+                .accessibilityElement().accessibilityLabel(
+                    "A rotating ring station above the blue and green Earth")
+                Text(
+                    "Turn the station into position. Print the night sky first, then the oceans and the continents."
+                )
+                .font(.subheadline).foregroundStyle(.secondary)
+                HStack {
+                    GlassIcon(spinning ? "Stop rotation" : "Rotate", spinning ? "pause.fill" : "play.fill") {
+                        spinning.toggle()
                     }
-                    .frame(width: 221, height: 276.25).sheetShadow()
-                    .accessibilityElement().accessibilityLabel(
-                        "A rotating ring station above the blue and green Earth")
-                    Text(
-                        "Turn the station into position. Print the night sky first, then the oceans and the continents."
-                    )
-                    .font(.subheadline).foregroundStyle(.secondary)
-                    HStack {
-                        GlassIcon(spinning ? "Stop rotation" : "Rotate", spinning ? "pause.fill" : "play.fill") {
-                            spinning.toggle()
-                        }
-                        Slider(value: $angle, in: 0...(2 * .pi)) { editing in if editing { spinning = false } }
-                            .accessibilityLabel("Rotation of the station")
-                    }
-                    HStack(spacing: 10) {
-                        Button("Designs") {
-                            spinning = false
-                            selected = nil
-                        }.printButton()
-                        Button("Use this angle") {
-                            studio.choose(.orbit, angle: angle)
-                            studio.showMotifs = false
-                        }.printButton(primary: true)
-                    }
+                    Slider(value: $angle, in: 0...(2 * .pi)) { editing in if editing { spinning = false } }
+                        .accessibilityLabel("Rotation of the station")
                 }
-                .onChange(of: angle) { _, new in preview = Film(motif: .orbit, angle: new).mask(620) }
-                .task(id: spinning) {
-                    while spinning && !Task.isCancelled {
-                        try? await Task.sleep(for: .milliseconds(33))
-                        if !Task.isCancelled { angle = (angle + 0.009).truncatingRemainder(dividingBy: 2 * .pi) }
-                    }
+                Button("Use this angle") {
+                    studio.choose(.orbit, angle: angle)
+                    studio.showMotifs = false
+                }.printButton(primary: true)
+            }
+            .onAppear { spinning = !reduced }
+            .onChange(of: angle) { _, new in preview = Film(motif: .orbit, angle: new).mask(620) }
+            .task(id: spinning) {
+                while spinning && !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(33))
+                    if !Task.isCancelled { angle = (angle + 0.009).truncatingRemainder(dividingBy: 2 * .pi) }
                 }
             }
         }
@@ -104,116 +74,64 @@ struct Designs: View {
 
 struct InkTray: View {
     @Bindable var studio: Studio
-    @State private var mixing = false
-    @State private var other = Pigment.blue
-    @State private var folded: Double = 0
-    @State private var spot: CGPoint?
     var body: some View {
-        Drawer(title: "Ink tray") {
-            LazyVGrid(columns: [.init(.adaptive(minimum: 106, maximum: 145))], spacing: 16) {
+        VStack(spacing: 18) {
+            Text("Choose ink").font(.title3.bold())
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 18) {
                 ForEach(Pigment.all, id: \.self) { ink in
-                    let selected = (mixing ? other : studio.work.ink).rgb == ink.rgb
                     Button {
-                        select(ink)
+                        studio.chooseInk(ink)
                     } label: {
-                        VStack {
+                        VStack(spacing: 6) {
                             InkPot(ink: ink.color, open: true)
-                                .frame(width: 73, height: 73)
+                                .frame(width: 68, height: 68)
                                 .overlay {
-                                    if selected {
-                                        Image(systemName: "checkmark").font(.title2.bold()).foregroundStyle(.white)
-                                            .shadow(radius: 3)
+                                    if ink.rgb == studio.work.ink.rgb {
+                                        Image(systemName: "checkmark").bold().foregroundStyle(.white).shadow(
+                                            radius: 2)
                                     }
                                 }
-                            Text(ink.name).font(.footnote.bold())
+                            Text(ink.name).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.72)
                         }
-                    }
-                    .buttonStyle(PhysicalPress())
-                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    }.buttonStyle(PhysicalPress()).accessibilityLabel(ink.name)
                 }
             }
+            Divider()
             ColorPicker(
                 "Custom ink",
                 selection: Binding(
-                    get: { mixing ? other.color : studio.work.ink.color },
+                    get: { studio.work.ink.color },
                     set: { color in
-                        let parts = color.resolve(in: EnvironmentValues())
+                        let rgba = color.resolve(in: EnvironmentValues())
                         func byte(_ val: Float) -> UInt32 { UInt32(max(0, min(255, val * 255))) }
-                        let rgb = (byte(parts.red) << 16) | (byte(parts.green) << 8) | byte(parts.blue)
-                        select(Pigment(name: "Custom", rgb: rgb))
+                        let rgb = byte(rgba.red) << 16 | byte(rgba.green) << 8 | byte(rgba.blue)
+                        if studio.work.ink.name != "Custom" { studio.checkpoint() }
+                        studio.work.ink = Pigment(name: "Custom", rgb: rgb)
+                        studio.inkChosen = true
+                        studio.save()
                     }), supportsOpacity: false)
-            Toggle("Mix two inks", isOn: $mixing)
-                .onChange(of: mixing) { _, _ in
-                    folded = 0
-                    other = studio.work.ink == .blue ? .red : .blue
-                }
-            if mixing {
-                let mixed = studio.work.ink.folded(with: other, proportion: folded / 2)
-                Text("Pick a second ink. Fold the scoops together with the knife.").font(.subheadline)
-                GeometryReader { g in
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 20).fill(.white).sheetShadow()
-                        ForEach(0..<2, id: \.self) { i in
-                            Ellipse().fill(
-                                (i == 0
-                                    ? mixed.color
-                                    : other.folded(with: studio.work.ink, proportion: folded / 2).color).gradient
-                            )
-                            .frame(width: g.size.width * 0.39, height: 85)
-                            .rotationEffect(.degrees((i == 0 ? -1 : 1) * (18 + folded * 45)))
-                            .offset(x: (i == 0 ? -1 : 1) * (1 - folded) * g.size.width * 0.14)
-                        }
-                        PaletteKnife(ink: mixed.color, load: 1).frame(width: 28, height: 112)
-                            .rotationEffect(.degrees(-35)).position(spot ?? CGPoint(x: g.size.width * 0.65, y: 75))
-                    }.contentShape(Rectangle())
-                        .gesture(
-                            DragGesture(minimumDistance: 0).onChanged { val in
-                                if let spot {
-                                    folded = min(
-                                        1, folded + hypot(spot.x - val.location.x, spot.y - val.location.y) / 610)
-                                }
-                                spot = val.location
-                            }.onEnded { _ in spot = nil }
-                        )
-                        .accessibilityElement()
-                        .accessibilityLabel("Fold ink")
-                        .accessibilityAction { folded = min(1, folded + 0.25) }
-                }.frame(height: 146)
-                Button("Use mix") {
-                    mixing = false
-                    select(mixed)
-                    studio.showingInks = false
-                }.printButton(primary: true).disabled(folded == 0)
+            if studio.work.ink.name == "Custom" {
+                Button("Use ink") { studio.chooseInk(studio.work.ink) }.printButton(primary: true)
             }
-        }
-    }
-    func select(_ ink: Pigment) {
-        if mixing {
-            other = ink
-            folded = 0
-        } else {
-            if studio.work.ink.name != "Custom" || ink.name != "Custom" { studio.checkpoint() }
-            studio.work.ink = ink
-            studio.save()
-        }
+        }.padding(20).frame(idealWidth: 334, maxWidth: 340).fontDesign(.rounded)
+            .foregroundStyle(Color.graphite).preferredColorScheme(.light)
     }
 }
 
 struct StudioGuide: View {
     @Bindable var studio: Studio
-    @State private var own = false
     @State private var info = false
     var body: some View {
-        Drawer(title: "Settings") {
+        Drawer(title: "Info") {
             Text(studio.instruction).font(.headline)
             if studio.stage == .draw {
                 Text(
-                    "Add a reference to trace. Pinch and turn with two fingers to position the film. Use the magnifier for close work and the inward arrows to fit. In Reference, drag, pinch and turn the image, then tap Done."
+                    "Pinch, move, or turn the film with two fingers. Image places a photo underneath. Tap Done to lock it to your film. Fill adds black inside a closed outline."
                 )
             }
             if studio.stage == .wash && studio.work.press.washProgress < 0.99 {
                 Text(
-                    "The pale patches still contain soft emulsion. Hold the screen to the light and rinse the patches until you can see the mesh."
+                    "The pale patches still contain soft emulsion. Sweep the hose over them until the mesh shows through."
                 ).font(.subheadline)
             }
             if studio.stage == .reveal {
@@ -223,30 +141,23 @@ struct StudioGuide: View {
                 if studio.work.press.washProgress < 0.985 {
                     Text("Some emulsion stayed inside your drawing. Try another sweep of water in practice.")
                 }
-                if studio.work.press.coverage < 0.985 {
+                if studio.work.skippedInk {
+                    Text(
+                        "The ink only reached the strips you covered with the knife. Keep the gaps or undo to lay a longer bead."
+                    )
+                } else if studio.work.canFinishPull {
                     Text("The blade stopped before the end of the stencil. Lower it again and continue.")
                 }
             }
-            Toggle("Cutting mat", isOn: $studio.mat)
             Toggle("Show guidance", isOn: $studio.guided)
             Toggle("Left-handed tools", isOn: $studio.lefty)
-            if studio.stage != .kept && studio.stage != .compare {
-                Button("Step controls") {
-                    studio.showHelp = false
-                    studio.fineControls = true
-                }.printButton()
-            }
             if studio.lesson == nil {
                 Divider()
-                Text("Practise a step").font(.title2.bold())
-                Picker("Source", selection: $own) {
-                    Text("Example").tag(false)
-                    Text("My design").tag(true)
-                }.pickerStyle(.segmented).disabled(!studio.hasInk)
+                Text("Practice a step").font(.title2.bold())
                 LazyVGrid(columns: [.init(.adaptive(minimum: 82, maximum: 146), spacing: 6)], spacing: 18) {
                     ForEach(Lesson.allCases) { lesson in
                         Button {
-                            studio.practice(lesson, own: own)
+                            studio.practice(lesson, own: studio.hasInk)
                         } label: {
                             VStack(spacing: 10) {
                                 Image(systemName: lesson.icon).font(.title2.weight(.medium)).frame(
@@ -260,10 +171,6 @@ struct StudioGuide: View {
                 }
                 Text("Each practice uses a copy. Close it to return to your work.").font(.footnote)
                     .foregroundStyle(.secondary)
-                Button("Make my first print") {
-                    studio.showHelp = false
-                    studio.new(true)
-                }.printButton(primary: true)
             }
             Divider()
             DisclosureGroup("About Silkscreen", isExpanded: $info) {
@@ -280,86 +187,6 @@ struct StudioGuide: View {
                 }.font(.body).padding(.top, 8)
             }
         }
-    }
-}
-
-struct StepControls: View {
-    @Bindable var studio: Studio
-    @State private var distance: CGFloat = 1
-    var body: some View {
-        Drawer(title: studio.stage.rawValue) {
-            Text(studio.instruction).font(.headline)
-            switch studio.stage {
-            case .position, .register:
-                HStack {
-                    ForEach(["left", "up", "down", "right"], id: \.self) { d in
-                        GlassIcon("Move \(d)", "arrow.\(d)") {
-                            studio.checkpoint()
-                            var p = studio.stage == .position ? studio.work.film.offset : studio.work.registration
-                            p.x = min(0.1, max(-0.1, p.x + (d == "left" ? -0.01 : d == "right" ? 0.01 : 0)))
-                            p.y = min(0.1, max(-0.1, p.y + (d == "up" ? -0.01 : d == "down" ? 0.01 : 0)))
-                            if studio.stage == .position {
-                                studio.work.film.offset = p
-                            } else {
-                                studio.work.registration = p
-                            }
-                            studio.save()
-                        }
-                    }
-                }
-                let p = studio.stage == .position ? studio.work.film.offset : studio.work.registration
-                Text("Horizontal \(Int((p.x*100).rounded()))%, vertical \(Int((p.y*100).rounded()))%")
-            case .coat, .flood, .pull:
-                Text("Stroke distance \(Int((distance*100).rounded()))%").font(.title3.bold())
-                Slider(value: $distance, in: 0.05...1, step: 0.05).accessibilityLabel("Distance")
-                Button("Apply stroke") {
-                    studio.checkpoint()
-                    let end = max(0, 1 - distance)
-                    switch studio.stage {
-                    case .coat:
-                        let to = CGPoint(x: 0.5, y: end)
-                        studio.work.press.coat(from: .init(x: 0.5, y: 1), to: to)
-                        studio.work.coater = to
-                    case .flood:
-                        let y = min(end, studio.work.blade)
-                        studio.work.press.flood(from: studio.work.blade, to: y)
-                        studio.work.blade = y
-                        if y < 0.01 { studio.move(studio.work.films.isEmpty ? .paper : .lower, checkpoint: false) }
-                    case .pull:
-                        studio.work.pull(to: distance, pressure: studio.pressure)
-                        studio.refreshPaper()
-                    default: break
-                    }
-                    studio.refreshMesh()
-                    studio.save()
-                    studio.fineControls = false
-                }.printButton(primary: true)
-            case .wash:
-                ForEach(["Top", "Middle", "Bottom", "Whole screen"], id: \.self) { region in
-                    Button("Rinse · \(region)") {
-                        studio.checkpoint()
-                        let start: CGFloat = region == "Bottom" ? 0.66 : region == "Middle" ? 0.33 : 0
-                        let end: CGFloat = region == "Top" ? 0.33 : region == "Middle" ? 0.66 : 1
-                        for x: CGFloat in [0.10, 0.30, 0.50, 0.70, 0.90] {
-                            studio.work.press.wash(
-                                from: .init(x: x, y: start), to: .init(x: x, y: end), strength: 1.3)
-                        }
-                        studio.refreshMesh()
-                        studio.save()
-                    }.printButton()
-                }
-                Text("\(Int(studio.work.press.washProgress*100))% clear")
-            case .draw:
-                Button("Choose a design") {
-                    studio.fineControls = false
-                    studio.showMotifs = true
-                }.printButton(primary: true)
-            default:
-                Text("Use the labelled tools beside your work. Each action is also available with a tap.")
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .presentationDetents([.medium, .large])
     }
 }
 

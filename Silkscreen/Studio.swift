@@ -4,10 +4,12 @@ import SwiftUI
 enum WayIn { case welcome, collection, bench }
 enum DrawingTool: String, CaseIterable {
     case pen = "Pen"
+    case fill = "Fill"
     case eraser = "Pixel eraser"
     var icon: String {
         switch self {
         case .pen: "pencil.tip"
+        case .fill: "paint.bucket.fill"
         case .eraser: "eraser"
         }
     }
@@ -37,9 +39,6 @@ enum Lesson: String, CaseIterable, Identifiable {
     var work = Impression()
     var collection: [StoredPrint] = []
     var guided = true
-    var mat = UserDefaults.standard.bool(forKey: "mat") {
-        didSet { UserDefaults.standard.set(mat, forKey: "mat") }
-    }
     var muted = UserDefaults.standard.bool(forKey: "silent") {
         didSet {
             UserDefaults.standard.set(muted, forKey: "silent")
@@ -53,10 +52,13 @@ enum Lesson: String, CaseIterable, Identifiable {
     var penWidth: CGFloat = 0.006
     var eraserWidth: CGFloat = 0.05
     var nibWidth: CGFloat { tool == .eraser ? eraserWidth : penWidth }
-    var photoRoute: PhotoRoute?
+    var rasterPreview: CGImage?
+    var missedFill = false
+    var inkPicker = false
+    var inkChosen = false
+    @ObservationIgnored var previousInkX: CGFloat?
     var showTutorial = false
     var editingReference = false
-    var detail = false
     @ObservationIgnored var referenceStart: Impression?
     var previewNib = false
     var draft: Mark?
@@ -67,9 +69,7 @@ enum Lesson: String, CaseIterable, Identifiable {
     var tool = DrawingTool.pen
     var light = false
     var showHelp = false
-    var showingInks = false
     var showMotifs = false
-    var fineControls = false
     var reduced = false
     var issue: String?
     var shareFile: ExportFile?
@@ -157,14 +157,14 @@ enum Lesson: String, CaseIterable, Identifiable {
     func open(_ id: UUID) {
         do {
             let saved = try Archive.read(id)
-            enter(saved, guided: saved.guidance ?? false)
+            enter(saved, guided: saved.guidance ?? true)
         } catch { issue = "This print couldn’t be opened. " + error.localizedDescription }
     }
     func new(_ guide: Bool) {
         if page == .bench { save(now: true) }
         var item = Impression()
         if !guide { item.film.motif = .blank }
-        enter(item, guided: guide)
+        enter(item, guided: true)
     }
     func enter(_ item: Impression, guided: Bool) {
         cancelTransient()
@@ -175,8 +175,8 @@ enum Lesson: String, CaseIterable, Identifiable {
         self.guided = guided
         self.tool = .pen
         viewport = FilmViewport()
-        detail = false
         work = item
+        if stage == .lower { work.lower() }
         refresh()
         withAnimation(.easeInOut(duration: 0.14)) { page = .bench }
     }
@@ -216,6 +216,10 @@ enum Lesson: String, CaseIterable, Identifiable {
         slideDistance = 0
         flex = 0
         knife = nil
+        previousInkX = nil
+        inkPicker = false
+        inkChosen = false
+        missedFill = false
         spray = nil
         light = false
         renderID = UUID()
@@ -258,6 +262,7 @@ enum Lesson: String, CaseIterable, Identifiable {
     func refreshFilm() {
         let rendered = work.film.mask(1200, placed: false)
         mask = rendered
+        rasterPreview = work.film.raster?.mask()
         hasInk = !work.film.empty
         if work.film.marks.last?.brush == .erase, let data = rendered.dataProvider?.data,
             let bytes = CFDataGetBytePtr(data)
@@ -281,6 +286,10 @@ enum Lesson: String, CaseIterable, Identifiable {
         click(effect)
         withAnimation(easing) {
             work.stage = stage
+            if stage == .load {
+                inkPicker = false
+                inkChosen = false
+            }
             if stage == .paper { slideDistance = 0 }
             if stage == .paper || stage == .lower { work.lifted = 0.155 }
             refreshMesh()
@@ -331,24 +340,56 @@ enum Lesson: String, CaseIterable, Identifiable {
     func readyForInk() {
         dry(then: work.films.isEmpty ? .load : .register)
     }
-    func moveKnife(to point: CGPoint) {
-        guard stage == .bead, !screenRect.isEmpty else { return }
-        let p = CGPoint(
-            x: (point.x - screenRect.minX) / screenRect.width, y: (point.y - screenRect.minY) / screenRect.height)
-        if knife == nil { origin = CGPoint(x: min(1, max(0, p.x)), y: 0.9) }
-        knife = p
+    func chooseInk(_ ink: Pigment) {
+        guard stage == .load else { return }
+        if work.ink != ink { checkpoint() }
+        work.ink = ink
+        inkChosen = true
+        withAnimation(easing) { inkPicker = false }
+        click(.click)
+        save()
     }
-    func dropInk(at point: CGPoint) {
-        moveKnife(to: point)
-        guard let p = knife else { return }
-        knife = nil
-        if (0.59...1.14).contains(p.y) && (-0.09...1.09).contains(p.x) { loadBead() }
+    func openInk() {
+        guard stage == .load, !inkPicker else { return }
+        move(.bead, effect: .latch)
     }
-    func loadBead() {
+    func startFlood() {
+        guard stage == .bead, work.press.hasPlacedInk else { return }
         checkpoint()
-        work.press.load()
         work.blade = 1
         move(.flood, checkpoint: false, effect: .ink)
+    }
+
+    func insertSheet(checkpoint start: Bool = true) {
+        guard stage == .paper || stage == .flood || stage == .lower else { return }
+        if start { checkpoint() }
+        click(.slide)
+        withAnimation(easing) {
+            slideDistance = 1
+            work.stage = .lower
+            work.lower()
+            refreshMesh()
+            refreshPaper()
+        }
+        save()
+    }
+
+    func toolPoint(_ point: CGPoint) -> CGPoint {
+        .init(
+            x: (point.x - screenRect.minX) / max(1, screenRect.width),
+            y: (point.y - screenRect.minY) / max(1, screenRect.height))
+    }
+    func sprayFromDock(_ point: CGPoint, finished: Bool) {
+        guard stage == .wash, !drying else { return }
+        let p = toolPoint(point)
+        let over = (-0.08...1.08).contains(p.x) && (-0.08...1.08).contains(p.y)
+        if !touching && over { begin(p, force: nil) }
+        if touching { drag(p, force: nil) }
+        if finished {
+            if touching { end(p) } else { spray = nil }
+        } else if !touching {
+            spray = p
+        }
     }
     func lower() {
         checkpoint()
@@ -371,13 +412,12 @@ enum Lesson: String, CaseIterable, Identifiable {
         save()
         UIAccessibility.post(
             notification: .announcement,
-            argument: work.press.coverage < 0.98
-                ? "Partial impression. Lower the screen to finish the stroke."
-                : "The stencil has printed. Your print is ready.")
+            argument: instruction)
     }
     func addColour(waves: Bool) {
         checkpoint()
         tool = .pen
+        viewport = FilmViewport()
         click(.slide)
         withAnimation(easing) {
             work.addScreen(waves)
@@ -412,6 +452,7 @@ enum Lesson: String, CaseIterable, Identifiable {
     func another(_ index: Int? = nil) {
         save(now: true)
         var next = work
+        next.wall = nil
         if let index, work.films.indices.contains(index), index != work.films.count - 1 {
             next.press.reuseScreen(at: index)
             next.film = work.films[index]
@@ -419,7 +460,7 @@ enum Lesson: String, CaseIterable, Identifiable {
         }
         next.freshSheet()
         click(.slide)
-        withAnimation(easing) { enter(next, guided: false) }
+        withAnimation(easing) { enter(next, guided: true) }
         save()
     }
     func export(toWall: Bool) {

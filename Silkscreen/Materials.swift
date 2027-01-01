@@ -72,6 +72,13 @@ nonisolated struct Press: Codable, Sendable {
     private(set) var held = Field()
     private(set) var surface = Field()
     private(set) var bead: CGFloat = 0
+    // A completely full column can wet 600 rows of open screen. Fixed-point
+    // quantities make a single fast pass identical to many short moves.
+    private static let skimCost = 29 * 255
+    private static let cellCost = 64
+    private static let capacity = 100 * 255 * 255 * rows
+    // Older documents kept one scalar bead. Decode them as evenly loaded.
+    private var reservoirs: [Int]?
     private var coatedCount = 0
     private var originalSoft = 0
     private var remainingSoft = 0
@@ -221,43 +228,99 @@ nonisolated struct Press: Codable, Sendable {
         openArea = originalSoft
     }
 
-    mutating func load(amount: CGFloat = 1) {
-        bead = min(1, max(0, bead + amount))
+    /// Follow the continuous film from the bottom up. When a column slips
+    /// off the lip of the coater its meniscus stays at the last contact row.
+    /// This also reconstructs the same shape after undo or reopening a file.
+    var emulsionFront: [Float] {
+        if coatedCount == Self.cells { return Array(repeating: 0, count: Self.columns) }
+        if coatedCount == 0 { return Array(repeating: 1, count: Self.columns) }
+        return coated.read { field in
+            (0..<Self.columns).map { x in
+                var y = Self.rows
+                while y > 0 && field[(y - 1) * Self.columns + x] != 0 { y -= 1 }
+                return Float(y) / Float(Self.rows)
+            }
+        }
     }
 
-    /// Fill apertures from a finite bead, subtracting both the skim on the
-    /// emulsion and the ink trapped inside open cells. Paper is never involved.
+    private var supplies: [Int] {
+        if let reservoirs, reservoirs.count == Self.columns,
+            reservoirs.allSatisfy({ (0...Self.capacity).contains($0) })
+        {
+            return reservoirs
+        }
+        let amount = Int(CGFloat(Self.capacity) * min(1, max(0, bead)))
+        return Array(repeating: amount, count: Self.columns)
+    }
+
+    var hasPlacedInk: Bool { bead > 0 }
+
+    var inkProfile: [Float] {
+        supplies.map { Float($0) / Float(Self.capacity) }
+    }
+
+    private mutating func saveSupplies(_ values: [Int]) {
+        reservoirs = values
+        bead = CGFloat(values.reduce(0, +)) / CGFloat(Self.capacity * Self.columns)
+    }
+
+    /// Drag the loaded knife along the registration line. Its small rounded
+    /// footprint can leave a single dab. A later stroke cannot bridge a gap
+    /// unless the actual knife crosses it. Sampling twice adds no extra ink.
+    mutating func placeInk(from: CGFloat, to: CGFloat) {
+        guard from.isFinite, to.isFinite, !layerActive else { return }
+        let lo = min(from, to)
+        let hi = max(from, to)
+        guard hi >= 0, lo <= 1 else { return }
+        var free = supplies
+        for x in 0..<Self.columns {
+            let centre = (CGFloat(x) + 0.5) / CGFloat(Self.columns)
+            let distance = max(0, lo - centre, centre - hi) / 0.018
+            guard distance < 1 else { continue }
+            let depth = sqrt(1 - distance * distance)
+            free[x] = max(free[x], Int(depth * CGFloat(Self.capacity)))
+        }
+        saveSupplies(free)
+    }
+
+    /// A uniform practice/example bead. Manual placement always uses placeInk.
+    mutating func load(amount: CGFloat = 1) {
+        guard amount.isFinite, amount > 0 else { return }
+        let added = Int(min(1, amount) * CGFloat(Self.capacity))
+        saveSupplies(supplies.map { min(Self.capacity, $0 + added) })
+    }
+
+    /// Each section of rubber carries only its own ink. Charge first for the
+    /// thin surface skim, then for the open volume. A dry lane stays dry.
     mutating func flood(from: CGFloat, to: CGFloat) {
         let start = Self.row(from)
         let end = Self.row(to)
         guard start > end, bead > 0 else { return }
         let w = Self.columns
-        let normalizer = 1 / (CGFloat(Self.cells) * 255)
-        var free = bead
+        var free = supplies
         opening.read { aperture in
             held.edit { stock in
                 surface.edit { skim in
                     for y in (end..<start).reversed() {
-                        guard free > 0 else { break }
-                        let amount = UInt8(min(255, free * CGFloat(Self.rows) * 255))
-                        var filled = 0
-                        var spread = 0
-                        for i in (y * w)..<((y + 1) * w) {
-                            if aperture[i] != 0, stock[i] < amount {
-                                filled += Int(amount - stock[i]) * Int(aperture[i])
-                                stock[i] = amount
+                        for x in 0..<w where free[x] > 0 {
+                            let i = y * w + x
+                            var available = free[x]
+                            let spread = min(255 - Int(skim[i]), available / Self.skimCost)
+                            skim[i] += UInt8(spread)
+                            available -= spread * Self.skimCost
+                            if aperture[i] > 0 {
+                                let cost = Self.cellCost * Int(aperture[i])
+                                let fill = min(255 - Int(stock[i]), available / cost)
+                                stock[i] += UInt8(fill)
+                                available -= fill * cost
                             }
-                            if skim[i] < amount {
-                                spread += Int(amount - skim[i])
-                                skim[i] = amount
-                            }
+                            free[x] = available
                         }
-                        free -= normalizer * (0.29 * CGFloat(spread) + 0.64 * CGFloat(filled) / 255)
                     }
                 }
             }
         }
-        bead = max(0, free)
+        saveSupplies(free)
     }
 
     mutating func beginLayer(ink: UInt32, offset: CGPoint = .zero) {
@@ -276,13 +339,15 @@ nonisolated struct Press: Codable, Sendable {
         let transfer = Int((0.31 + 0.66 * max(0, min(1, pressure))) * 255)
         let range = (start * Self.columns)..<(end * Self.columns)
         var swept = 0
-        var scraped = 0
+        var free = supplies
         opening.read { aperture in
             held.edit { stock in
                 surface.edit { skim in
                     layers[layers.count - 1].deposit.edit { sheet in
                         for i in range {
-                            scraped += Int(skim[i]) - Int(skim[i]) / 5
+                            let x = i % Self.columns
+                            let collected = Int(skim[i]) - Int(skim[i]) / 5
+                            free[x] = min(Self.capacity, free[x] + collected * Self.skimCost)
                             skim[i] /= 5
                             guard stock[i] > 0, aperture[i] > 0 else { continue }
                             let delivery = min(255 - Int(sheet[i]), (Int(stock[i]) * transfer + 127) / 255)
@@ -297,7 +362,7 @@ nonisolated struct Press: Codable, Sendable {
         }
         printedArea += swept
         // The blade gathers most of the top film into its rolling front.
-        bead = min(1, bead + 0.29 * CGFloat(scraped) / CGFloat(Self.cells * 255))
+        saveSupplies(free)
     }
 
     mutating func newScreen() {
@@ -337,6 +402,7 @@ nonisolated struct Press: Codable, Sendable {
         seed &+= 0x9e37_79b9
         held = Field()
         surface = Field()
+        reservoirs = nil
         bead = 0
     }
 }

@@ -28,9 +28,12 @@ struct PrintButton: ButtonStyle {
         let opaque = solid || contrast == .increased
         configuration.label
             .font(large ? .title3.bold() : .headline)
+            .lineLimit(1).minimumScaleFactor(0.72).allowsTightening(true)
+            .contentTransition(.identity)
+            .transaction { $0.animation = nil }
             .multilineTextAlignment(.center)
             .foregroundStyle(primary ? Color.white : Color.graphite)
-            .padding(.horizontal, large ? 34 : textSize.isAccessibilitySize ? 14 : 17)
+            .padding(.horizontal, actionWidth == nil ? 19 : 12)
             .padding(.vertical, 7)
             .frame(width: actionWidth)
             .frame(minHeight: large ? 62 : 50)
@@ -41,8 +44,7 @@ struct PrintButton: ButtonStyle {
             .opacity(enabled ? 1 : 0.42)
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(.capsule)
-            .scaleEffect(configuration.isPressed && !reduced ? 0.957 : 1)
-            .animation(.spring(duration: 0.22, bounce: 0.16), value: configuration.isPressed)
+
     }
 }
 
@@ -59,10 +61,16 @@ struct GlassIcon: View {
     }
     var body: some View {
         Button(action: action) {
-            Label(title, systemImage: symbol).labelStyle(.iconOnly)
-                .font(.system(size: 22, weight: .semibold))
-                .frame(width: 50, height: 50)
-                .contentTransition(.symbolEffect(.replace))
+            Group {
+                if symbol == DrawingTool.fill.icon {
+                    FillBucketIcon()
+                } else {
+                    Image(systemName: symbol)
+                }
+            }
+            .font(.system(size: 22, weight: .semibold))
+            .frame(width: 50, height: 50)
+            .contentTransition(.symbolEffect(.replace))
         }
         .buttonStyle(GlassIconPress(selected: selected))
         .foregroundStyle(selected ? .white : Color.graphite)
@@ -71,6 +79,38 @@ struct GlassIcon: View {
         .frame(minWidth: 44, minHeight: 44)
         .accessibilityLabel(title)
         .help(title)
+    }
+}
+
+private struct FillBucketIcon: View {
+    var body: some View {
+        Canvas { context, _ in
+            let stroke = StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)
+            var pail = Path()
+            pail.move(to: CGPoint(x: 2, y: 12))
+            pail.addLine(to: CGPoint(x: 12, y: 2))
+            pail.addLine(to: CGPoint(x: 21, y: 11))
+            pail.addLine(to: CGPoint(x: 11, y: 21))
+            pail.closeSubpath()
+            context.stroke(pail, with: .foreground, style: stroke)
+            var ink = Path()
+            ink.move(to: CGPoint(x: 2, y: 12))
+            ink.addLine(to: CGPoint(x: 20, y: 12))
+            ink.addLine(to: CGPoint(x: 11, y: 21))
+            ink.closeSubpath()
+            context.fill(ink, with: .foreground)
+            var handle = Path()
+            handle.move(to: CGPoint(x: 4, y: 2))
+            handle.addLine(to: CGPoint(x: 11, y: 9))
+            context.stroke(handle, with: .foreground, style: stroke)
+            var drop = Path()
+            drop.move(to: CGPoint(x: 21, y: 14))
+            drop.addCurve(
+                to: CGPoint(x: 21, y: 22), control1: CGPoint(x: 20, y: 16), control2: CGPoint(x: 16, y: 22))
+            drop.addCurve(
+                to: CGPoint(x: 21, y: 14), control1: CGPoint(x: 26, y: 22), control2: CGPoint(x: 22, y: 16))
+            context.fill(drop, with: .foreground)
+        }.frame(width: 24, height: 24)
     }
 }
 
@@ -211,103 +251,6 @@ struct RegistrationMarks: View {
                 c.stroke(p, with: .color(tint), lineWidth: 1.6)
             }
         }
-    }
-}
-
-struct ExposureBox: View {
-    var closed: Bool
-    var running: Bool
-    var width: CGFloat
-    var height: CGFloat
-    var reduced: Bool
-    var start: () -> Void
-
-    var body: some View {
-        let w = width
-        let h = height
-        ZStack {
-            RoundedRectangle(cornerRadius: w * 0.052)
-                .fill(
-                    LinearGradient(
-                        colors: [.white, Color(white: 0.82)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                )
-                .strokeBorder(Color(white: 0.75), lineWidth: 1)
-                .shadow(color: .black.opacity(0.34), radius: 1, y: 3)
-                .shadow(color: .black.opacity(0.14), radius: 13, x: 8, y: 12)
-            RoundedRectangle(cornerRadius: w * 0.02)
-                .fill(
-                    LinearGradient(
-                        colors: [Color(white: 0.19), Color(white: 0.38), Color(white: 0.11)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing)
-                )
-                .frame(width: w * 1.016, height: h * 1.014)
-            if running {
-                RoundedRectangle(cornerRadius: 15)
-                    .stroke(.purple.opacity(0.8), lineWidth: 6).blur(radius: 6)
-                    .frame(width: w * 1.022, height: h * 1.017)
-            }
-            HStack(spacing: w * 0.42) {
-                ForEach(0..<2, id: \.self) { _ in
-                    Capsule().fill(
-                        LinearGradient(colors: [.black, .gray, .black], startPoint: .top, endPoint: .bottom)
-                    )
-                    .frame(width: w * 0.18, height: w * 0.035)
-                }
-            }.offset(y: -h * 0.519)
-            HStack(spacing: w * 0.028) {
-                HStack(spacing: 3) {
-                    ForEach(0..<9, id: \.self) { _ in
-                        Capsule().fill(Color(white: 0.31)).frame(width: 3, height: w * 0.032)
-                    }
-                }
-                Spacer()
-                Circle().fill(running ? Color.purple : Color(white: 0.37))
-                    .frame(width: 10, height: 10)
-                    .overlay(Circle().stroke(.black.opacity(0.35)))
-                    .shadow(color: running ? .purple : .clear, radius: 6)
-                Button(action: start) {
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(
-                            LinearGradient(
-                                colors: running ? [.black, .gray] : [.gray, .black], startPoint: .top,
-                                endPoint: .bottom)
-                        )
-                        .stroke(.black, lineWidth: 2)
-                        .frame(width: 42, height: 22)
-                        .overlay(Image(systemName: "power").font(.caption.bold()).foregroundStyle(.white))
-                        .frame(width: 48, height: 44).contentShape(Rectangle())
-                }
-                .accessibilityLabel("UV power switch")
-                .disabled(!closed || running)
-                .buttonStyle(.plain)
-            }
-            .frame(width: w * 0.93)
-            .offset(y: h * 0.5 + w * 0.045)
-        }
-        .frame(width: w * 1.11, height: h + w * 0.17)
-        .offset(y: w * 0.016)
-    }
-}
-
-struct BoxLid: View {
-    var body: some View {
-        RoundedRectangle(cornerRadius: 14)
-            .fill(
-                LinearGradient(
-                    colors: [Color(white: 1), Color(red: 0.945, green: 0.944, blue: 0.929), Color(white: 0.84)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing)
-            )
-            .strokeBorder(.white, lineWidth: 2)
-            .overlay {
-                RoundedRectangle(cornerRadius: 12).stroke(.black.opacity(0.08), lineWidth: 1.3).padding(13)
-            }
-            .overlay(alignment: .bottom) {
-                Capsule().fill(
-                    LinearGradient(colors: [.black, .gray, .black], startPoint: .top, endPoint: .bottom)
-                )
-                .frame(width: 90, height: 13).padding(.bottom, 15)
-            }
-            .shadow(color: .black.opacity(0.32), radius: 5, y: 4)
     }
 }
 

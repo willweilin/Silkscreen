@@ -27,21 +27,19 @@ nonisolated struct FilmViewport: Equatable, Codable {
 
     func moving(
         from start: CGPoint, to centre: CGPoint, ratio: CGFloat, angle: CGFloat = 0,
-        space: CGSize = .init(width: 1, height: 1), detail: Bool = true, reference: Bool = false
+        space: CGSize = .init(width: 1, height: 1), reference: Bool = false
     ) -> Self {
         let turn = rotation + angle
         let c = abs(cos(turn))
         let s = abs(sin(turn))
         let box = CGSize(width: c + 1.25 * s, height: c + s / 1.25)
-        let fit = min(space.width / box.width, space.height / box.height)
-        let upper: CGFloat = reference ? 12 : (detail ? 8 : fit)
-        let next = min(upper, max(reference ? 0.06 : (detail ? 1 : 0.28), scale * ratio))
+        let next = min(reference ? 12 : 5, max(reference ? 0.06 : 0.26, scale * ratio))
         let anchor = filmPoint(start)
         let q = Self.rotate(.init(x: anchor.x - 0.5, y: anchor.y - 0.5), by: turn)
         func shift(_ x: CGFloat, _ a: CGFloat, _ span: CGFloat, _ available: CGFloat) -> CGFloat {
             let limit =
                 reference
-                ? (0.48 + next * 0.45) : max(0, (detail ? span * next - available : available - span * next) / 2)
+                ? (0.48 + next * 0.45) : max(0, (span * next + available) / 2 - min(0.34, span * next * 0.74))
             return min(limit, max(-limit, x - 0.5 - a * next))
         }
         return Self(
@@ -88,12 +86,12 @@ nonisolated struct FilmReference: Codable, Sendable {
 struct ReferenceTools: View {
     @Bindable var studio: Studio
     let vertical: Bool
-    @State private var photo: PhotosPickerItem?
-    @State private var files = false
+    let compact: Bool
     @State private var busy = false
-    @State private var failed = false
     var body: some View {
-        let layout = vertical ? AnyLayout(VStackLayout(spacing: 14)) : AnyLayout(HStackLayout(spacing: 14))
+        let narrow = compact && !vertical
+        let layout =
+            vertical || narrow ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 14))
         layout {
             if let ref = studio.work.reference {
                 VStack(spacing: 5) {
@@ -110,35 +108,44 @@ struct ReferenceTools: View {
                     .accessibilityLabel("Reference opacity")
                 }.frame(width: 164)
             }
-            VStack(spacing: 10) {
-                HStack(spacing: 8) {
-                    PhotosPicker(selection: $photo, matching: .images) {
-                        Image(systemName: "photo.on.rectangle").frame(width: 28, height: 28)
-                    }.buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large).accessibilityLabel(
-                        "Photos")
-                    GlassIcon("Files", "folder") { files = true }
+            if narrow {
+                HStack(spacing: 10) {
+                    ReferencePicker(studio: studio, busy: $busy).labelStyle(.iconOnly)
+                    GlassIcon("Remove reference", "trash") { studio.finishReference(remove: true) }
+                        .disabled(busy)
+                    Button("Done") { studio.finishReference() }.printButton(primary: true).disabled(busy)
+                }
+            } else {
+                ReferencePicker(studio: studio, busy: $busy)
+                VStack(spacing: 10) {
                     if studio.work.reference != nil {
-                        GlassIcon("Reset reference", "arrow.counterclockwise") {
-                            withAnimation(studio.easing) { studio.work.reference?.placement = nil }
-                        }
+                        Button {
+                            studio.finishReference(remove: true)
+                        } label: {
+                            Label("Remove", systemImage: "trash")
+                        }.printButton().accessibilityLabel("Remove reference")
                     }
+                    Button("Done") { studio.finishReference() }.printButton(primary: true)
                 }.disabled(busy)
-                if studio.work.reference == nil {
-                    Text("Choose from Photos or Files").font(.footnote.weight(.medium))
-                }
-                if busy { ProgressView() }
-                if failed { Text("Try another image.").font(.footnote) }
             }
-            VStack(spacing: 10) {
-                if studio.work.reference != nil {
-                    Button {
-                        studio.finishReference(remove: true)
-                    } label: {
-                        Label("Remove", systemImage: "trash")
-                    }.printButton().accessibilityLabel("Remove reference")
-                }
-                Button("Done") { studio.finishReference() }.printButton(primary: true)
-            }.disabled(busy)
+        }
+    }
+}
+
+// The first selection goes directly to Photos. Reopen Image to edit its placement.
+struct ReferencePicker: View {
+    @Bindable var studio: Studio
+    @Binding var busy: Bool
+    @State private var photo: PhotosPickerItem?
+    @State private var failed = false
+    var body: some View {
+        let title = studio.work.reference == nil ? "Image" : "Replace image"
+        VStack(spacing: 10) {
+            PhotosPicker(selection: $photo, matching: .images) {
+                Label(title, systemImage: "photo")
+            }.printButton().disabled(busy).accessibilityLabel(title)
+            if busy { ProgressView() }
+            if failed { Text("Try another image.").font(.footnote) }
         }
         .onChange(of: photo) { _, item in
             guard let item else { return }
@@ -149,19 +156,12 @@ struct ReferenceTools: View {
                 return try FilmReference(data)
             }
         }
-        .fileImporter(isPresented: $files, allowedContentTypes: [.image]) { result in
-            load {
-                let url = try result.get()
-                let access = url.startAccessingSecurityScopedResource()
-                defer { if access { url.stopAccessingSecurityScopedResource() } }
-                return try FilmReference(Data(contentsOf: url, options: .mappedIfSafe))
-            }
-        }
     }
     private func load(_ read: @escaping @Sendable () async throws -> FilmReference) {
         busy = true
         failed = false
         let id = studio.work.id
+        let source = studio.work.reference?.id
         Task {
             defer {
                 busy = false
@@ -169,8 +169,10 @@ struct ReferenceTools: View {
             }
             do {
                 var ref = try await Task.detached(priority: .userInitiated) { try await read() }.value
-                guard studio.editingReference, studio.work.id == id, studio.stage == .draw, studio.page == .bench
+                guard studio.work.id == id, studio.stage == .draw, studio.page == .bench,
+                    source == studio.work.reference?.id, source == nil || studio.editingReference
                 else { return }
+                if !studio.editingReference { studio.editReference() }
                 ref.opacity = studio.work.reference?.opacity ?? ref.opacity
                 studio.work.reference = ref
                 studio.refreshReference()
@@ -192,34 +194,37 @@ struct DrawingTools: View {
                     }
                 }
             }
-            HStack(spacing: 6) {
-                ZStack {
-                    Circle().fill(.white).strokeBorder(.black.opacity(0.14))
-                    Circle().fill(erase ? Color.white : Color.graphite)
-                        .strokeBorder(erase ? Color.graphite : .clear, lineWidth: 1.3)
-                        .frame(width: studio.nibWidth * 260, height: studio.nibWidth * 260)
-                }.frame(width: 36, height: 36).accessibilityHidden(true)
-                Slider(
-                    value: erase ? $studio.eraserWidth : $studio.penWidth,
-                    in: erase ? 0.003...0.12 : 0.002...0.078,
-                    onEditingChanged: { studio.previewNib = $0 }
-                )
-                .accessibilityLabel(erase ? "Eraser width" : "Pen width")
-                .frame(width: compact ? 103 : 132)
-            }
+            if studio.tool == .fill {
+                Text("Tap inside an outline").font(.footnote.weight(.semibold)).frame(height: 36)
+            } else {
+                HStack(spacing: 6) {
+                    ZStack {
+                        Circle().fill(.white).strokeBorder(.black.opacity(0.14))
+                        Circle().fill(erase ? Color.white : Color.graphite)
+                            .strokeBorder(erase ? Color.graphite : .clear, lineWidth: 1.3)
+                            .frame(width: studio.nibWidth * 260, height: studio.nibWidth * 260)
+                    }.frame(width: 36, height: 36).accessibilityHidden(true)
+                    Slider(
+                        value: erase ? $studio.eraserWidth : $studio.penWidth,
+                        in: erase ? 0.003...0.12 : 0.002...0.078,
+                        onEditingChanged: { studio.previewNib = $0 }
+                    )
+                    .accessibilityLabel(erase ? "Eraser width" : "Pen width")
+                    .frame(width: compact ? 103 : 132)
+                }
 
+            }
         }.onDisappear { studio.previewNib = false }
     }
 }
 
-// Render at viewport resolution, even at 8×. A separate transparency layer
+// Only the in-progress stroke is evaluated in view space. A separate transparency layer
 // keeps the eraser local to the ink, including when tracing over a photo.
 struct FilmInk: View, Animatable, Equatable {
     var film: Film?
     var revision: CGImage?
     var draft: Mark?
-    // A new mask accompanies each committed change. Reuse the vector layer
-    // while a Pencil sample changes only the active path.
+    // Cache committed pixels while Pencil samples change the preview.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.draft == rhs.draft && lhs.revision === rhs.revision
             && lhs.width == rhs.width && lhs.zoom == rhs.zoom && lhs.shift == rhs.shift
@@ -249,7 +254,12 @@ struct FilmInk: View, Animatable, Equatable {
                     c.translateBy(x: -0.5, y: -0.5)
                     c.clip(to: CGRect(x: 0, y: 0, width: 1, height: 1))
                     if let film {
-                        film.paint(c)
+                        if film.raster != nil, let mask = revision {
+                            c.setFillColor(gray: 0.055, alpha: 1)
+                            PixelFilm.draw(mask, in: c)
+                        } else {
+                            film.paint(c)
+                        }
                     } else if let draft {
                         c.setFillColor(gray: 0.055, alpha: 1)
                         c.setStrokeColor(gray: 0.055, alpha: 1)

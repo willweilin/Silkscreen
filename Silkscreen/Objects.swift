@@ -1,6 +1,6 @@
 import SwiftUI
 
-private nonisolated enum ToolSurface: Sendable {
+nonisolated enum ToolSurface: Sendable {
     case frame, handle, rubber, bead, trough, emulsion, well, lid, knife, scoop, nozzle
 
     var size: CGSize {
@@ -64,7 +64,7 @@ private nonisolated enum ToolSurface: Sendable {
     }
 }
 
-private struct SurfaceImage: View {
+struct SurfaceImage: View {
     var surface: ToolSurface
     var pigment: Color?
     @Environment(\.self) private var environment

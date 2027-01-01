@@ -10,7 +10,8 @@ struct Bench: View {
     var body: some View {
         GeometryReader { geo in
             let size = geo.size
-            let side = size.width >= 720 && size.width > size.height * 1.06 && !type.isAccessibilitySize
+            let side =
+                !stage.onBed && size.width >= 720 && size.width > size.height * 1.06 && !type.isAccessibilitySize
             let compact = size.width < 560 || size.height < 540 || type.isAccessibilitySize
             let dock = side ? min(266, size.width * 0.286) : size.width
             let showHint = studio.guided || studio.lesson != nil || voiceOver || studio.editingReference
@@ -18,7 +19,7 @@ struct Bench: View {
             // Reserve the same space at every station. In a small window the controls wrap.
             let bottomHeight: CGFloat =
                 type.isAccessibilitySize ? 216 : (stage == .draw ? 183 : (compact ? 154 : 159))
-            let controlsH: CGFloat = side ? 0 : min(bottomHeight, size.height * 0.33)
+            let controlsH: CGFloat = side || stage.onBed ? 0 : min(bottomHeight, size.height * 0.33)
             let available = max(118, size.height - 64 - hint - controlsH)
             let span = side ? size.width - dock - 38 : size.width
             let w =
@@ -26,7 +27,8 @@ struct Bench: View {
                 ? max(80, min(span * 0.94, available / 1.245)) : max(85, min(span * 0.78, available / 1.476))
             VStack(spacing: 0) {
                 navigation(compact: size.width < 560 || size.height < 540).frame(height: 64).allowsHitTesting(
-                    !studio.touching)
+                    !studio.touching
+                ).zIndex(4)
                 ZStack {
                     if showHint {
                         Text(studio.instruction)
@@ -36,30 +38,34 @@ struct Bench: View {
                             .glassEffect(.regular, in: .capsule)
                             .padding(.horizontal, 10)
                             .contentTransition(.identity)
+                            .transaction { $0.animation = nil }
                             .opacity(studio.touching ? 0.15 : 1)
                     }
                 }
                 .animation(.easeOut(duration: 0.2), value: studio.touching)
-                .frame(height: hint).id(stage)
+                .frame(height: hint).transition(.identity).zIndex(3).allowsHitTesting(false)
                 if stage == .compare {
                     Comparison(studio: studio)
                 } else {
                     HStack(spacing: 0) {
                         if side && studio.lefty {
-                            palette(side: true, width: dock, height: available, compact: compact)
+                            palette(side: true, width: dock, height: available, compact: compact, railWidth: w)
                         }
                         WorkSurface(
                             studio: studio, space: space, width: w,
-                            canvasSize: CGSize(width: span, height: available)
+                            canvasSize: CGSize(width: span, height: available),
+                            screenSize: size
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         if side && !studio.lefty {
-                            palette(side: true, width: dock, height: available, compact: compact)
+                            palette(side: true, width: dock, height: available, compact: compact, railWidth: w)
                         }
                     }
                     .padding(.horizontal, side ? 19 : 0)
                     .frame(height: available)
-                    if !side { palette(side: false, width: dock, height: controlsH, compact: compact) }
+                    if !side && !stage.onBed {
+                        palette(side: false, width: dock, height: controlsH, compact: compact, railWidth: w)
+                    }
                 }
             }
             .frame(width: size.width, height: size.height, alignment: .top)
@@ -74,7 +80,15 @@ struct Bench: View {
     @ViewBuilder func navigation(compact: Bool) -> some View {
         GlassEffectContainer(spacing: compact ? 4 : 9) {
             HStack(spacing: compact ? 4 : 10) {
-                if stage != .kept && stage != .compare {
+                if studio.lesson != nil {
+                    GlassIcon("End practice", "xmark", action: studio.leave)
+                    GlassIcon("Repeat practice", "arrow.counterclockwise", action: studio.restart)
+                } else if compact {
+                    GlassIcon("Bench", "house.fill", action: studio.leave)
+                } else {
+                    Button(action: studio.leave) { Label("Bench", systemImage: "house.fill") }.printButton()
+                }
+                if stage != .kept && stage != .compare && !(compact && studio.lesson != nil) {
                     GlassIcon("Undo", "arrow.uturn.backward") { studio.undo() }
                         .disabled(studio.undoStack.isEmpty || studio.editingReference)
                         .keyboardShortcut("z", modifiers: .command)
@@ -83,20 +97,11 @@ struct Bench: View {
                         .keyboardShortcut("z", modifiers: [.command, .shift])
                 }
                 Spacer(minLength: 0)
-                if let lesson = studio.lesson {
-                    if !compact { Text(lesson.rawValue).font(.headline) }
-                    GlassIcon("End practice", "xmark", action: studio.leave)
-                    GlassIcon("Repeat practice", "arrow.counterclockwise", action: studio.restart)
-                } else if compact {
-                    GlassIcon("Bench", "house.fill", action: studio.leave)
-                } else {
-                    Button(action: studio.leave) { Label("Bench", systemImage: "house.fill") }.printButton()
-                }
-                Spacer(minLength: 0)
-                GlassIcon("Settings", "gearshape") { studio.showHelp = true }
+                GlassIcon("Info", "info") { studio.showHelp = true }
                     .keyboardShortcut(",", modifiers: .command).disabled(studio.editingReference)
                 GlassIcon(
-                    studio.muted ? "Turn sound on" : "Mute", studio.muted ? "speaker.slash.fill" : "music.note"
+                    studio.muted ? "Turn sound on" : "Mute",
+                    studio.muted ? "speaker.slash.fill" : "speaker.wave.2.fill"
                 ) {
                     studio.muted.toggle()
                     if !studio.muted { studio.click() }
@@ -104,27 +109,40 @@ struct Bench: View {
             }.padding(.horizontal, compact ? 6 : 21)
         }
     }
-    @ViewBuilder private func palette(side: Bool, width: CGFloat, height: CGFloat, compact: Bool) -> some View {
-        let tools = ToolPalette(studio: studio, vertical: side, compact: compact)
+    @ViewBuilder private func palette(
+        side: Bool, width: CGFloat, height: CGFloat, compact: Bool, railWidth: CGFloat
+    ) -> some View {
+        let tools = ToolPalette(studio: studio, vertical: side, compact: compact, railWidth: railWidth)
+        let identity = studio.editingReference ? "Reference" : (stage == .load ? Station.bead : stage).rawValue
         ScrollView(side || (compact && stage != .draw) ? .vertical : .horizontal) {
             // Asynchronous exposure and drying can finish in a different animation transaction.
             // Give each set of actions a fresh identity while retaining the moving ink lid.
             tools.environment(\.actionWidth, side ? min(width - 32, 202) : nil)
-                .id(stage == .load ? Station.bead : stage)
-                .transition(
-                    .asymmetric(
-                        insertion: .opacity.animation(.easeOut(duration: 0.14).delay(0.07)),
-                        removal: .opacity.animation(.easeIn(duration: 0.085)))
-                )
-                .disabled(studio.drying).allowsHitTesting(!studio.touching || studio.knife != nil).padding(
+                .modifier(DockArrival())
+                .id(identity)
+                .transition(.identity)
+                .disabled(studio.drying).allowsHitTesting(
+                    !studio.touching || studio.spray != nil || studio.knife != nil
+                ).padding(
                     .horizontal, side ? 7 : compact ? 10 : 18
                 ).padding(.vertical, side ? 20 : compact ? 10 : 4)
                 .frame(minWidth: width, minHeight: height)
         }
+        // Replace the old controls before the new row fades in. Animating the
+        // ScrollView's intrinsic size can briefly stack two labels in one pill.
+        .transaction(value: identity) { $0.animation = nil }
         .scrollClipDisabled(!compact)
         .defaultScrollAnchor(.center, for: .alignment)
         .scrollBounceBehavior(.basedOnSize)
-        .frame(width: width, height: height)
+        .frame(width: width, height: height).zIndex(2)
+    }
+}
+
+private struct DockArrival: ViewModifier {
+    @State private var ready = false
+    func body(content: Content) -> some View {
+        content.opacity(ready ? 1 : 0)
+            .onAppear { withAnimation(.easeOut(duration: 0.14)) { ready = true } }
     }
 }
 
@@ -132,13 +150,14 @@ struct ToolPalette: View {
     @Bindable var studio: Studio
     let vertical: Bool
     let compact: Bool
+    let railWidth: CGFloat
     var item: Impression { studio.work }
     var stage: Station { studio.work.stage }
     var body: some View {
         let layout =
             vertical ? AnyLayout(VStackLayout(spacing: 16)) : AnyLayout(HStackLayout(spacing: compact ? 10 : 17))
         if stage == .draw && studio.editingReference {
-            ReferenceTools(studio: studio, vertical: vertical)
+            ReferenceTools(studio: studio, vertical: vertical, compact: compact)
         } else {
             layout {
                 physical
@@ -159,7 +178,7 @@ struct ToolPalette: View {
                     actions
                 }
             }
-            .animation(studio.easing, value: stage)
+
         }
     }
 
@@ -167,25 +186,7 @@ struct ToolPalette: View {
         let d: CGFloat = vertical ? 122 : (compact ? 65 : 90)
         switch stage {
         case .draw:
-            VStack(spacing: 10) {
-                DrawingTools(studio: studio, compact: compact)
-                HStack(spacing: 8) {
-                    GlassIcon("Fit film", "arrow.down.right.and.arrow.up.left") {
-                        withAnimation(.smooth(duration: 0.24)) {
-                            studio.viewport = FilmViewport()
-                            studio.detail = false
-                        }
-                    }
-                    Text(Double(studio.viewport.scale).formatted(.percent.precision(.fractionLength(0))))
-                        .font(.subheadline.bold()).monospacedDigit().frame(minWidth: 50)
-                    GlassIcon("Detail zoom", "plus.magnifyingglass", selected: studio.detail) {
-                        withAnimation(.smooth(duration: 0.24)) {
-                            studio.detail.toggle()
-                            studio.viewport = FilmViewport(scale: studio.detail ? 2 : 1)
-                        }
-                    }
-                }
-            }
+            DrawingTools(studio: studio, compact: compact)
         case .stretch, .coat:
             if !compact {
                 Acetate(image: studio.mask)
@@ -193,37 +194,12 @@ struct ToolPalette: View {
                     .rotationEffect(.degrees(studio.lefty ? 8 : -8)).padding(9)
             }
         case .wash:
-            if !compact {
-                SprayHead().frame(width: d * 0.45, height: d * 1.08)
-                    .rotationEffect(.degrees(studio.lefty ? 16 : -16)).opacity(studio.spray == nil ? 1 : 0.3)
-            }
+            HoseDock(studio: studio, vertical: vertical, size: railWidth * 0.86 * 0.2136)
         case .bead, .load:
-            HStack(spacing: 8) {
-                Button {
-                    if stage == .load { studio.move(.bead, effect: .latch) } else { studio.loadBead() }
-                } label: {
-                    InkPot(ink: item.ink.color, open: stage == .bead)
-                        .frame(width: d, height: d)
-                }
-                .buttonStyle(PhysicalPress())
-                .accessibilityLabel(stage == .load ? "Open \(item.ink.name) ink" : "Scoop \(item.ink.name) ink")
-                if stage == .bead && !compact {
-                    PaletteKnife(ink: item.ink.color, load: 1)
-                        .frame(width: d * 0.26, height: d * 1.04)
-                        .rotationEffect(.degrees(15)).padding(.horizontal, 8)
-                        .contentShape(Rectangle())
-                        .opacity(studio.knife == nil ? 1 : 0.15)
-                        .highPriorityGesture(
-                            DragGesture(minimumDistance: 2, coordinateSpace: .named("bench"))
-                                .onChanged { studio.moveKnife(to: $0.location) }
-                                .onEnded { studio.dropInk(at: $0.location) }
-                        )
-                        .onTapGesture(perform: studio.loadBead)
-                }
-            }
+            PigmentPot(studio: studio, size: d)
         case .paper:
             Button {
-                studio.move(.lower, effect: .slide)
+                studio.insertSheet()
             } label: {
                 ZStack {
                     ForEach(0..<3, id: \.self) { i in
@@ -237,22 +213,19 @@ struct ToolPalette: View {
                 Acetate(image: studio.mask).frame(width: d * 0.71, height: d * 0.8875)
                     .rotationEffect(.degrees(-8)).padding(8)
             }
-        case .pull, .flood:
-            VStack(spacing: 0) {
-                Label("Pressure", systemImage: "hand.point.down").font(.subheadline.weight(.semibold))
-                Slider(value: $studio.pressure, in: 0.25...1)
-                    .frame(width: compact ? 119 : 158).accessibilityLabel("Blade pressure")
-            }
         case .rack:
-            TextField("Edition, e.g. 1/5", text: $studio.work.edition)
-                .font(.body.monospacedDigit()).multilineTextAlignment(.center)
-                .frame(width: 157, height: 44)
-                .glassEffect(.regular.interactive(), in: .capsule)
-                .autocorrectionDisabled()
-                .onChange(of: studio.work.edition) { _, value in
-                    if value.count > 12 { studio.work.edition = String(value.prefix(12)) }
-                    studio.save()
-                }
+            TextField(
+                "Add name", text: $studio.work.edition,
+                prompt: Text("Add name").foregroundStyle(Color.graphite.opacity(0.74))
+            )
+            .font(.body.monospacedDigit()).multilineTextAlignment(.center)
+            .padding(.horizontal, 12).frame(width: 185, height: 50)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .autocorrectionDisabled()
+            .onChange(of: studio.work.edition) { _, value in
+                if value.count > 22 { studio.work.edition = String(value.prefix(22)) }
+                studio.save()
+            }
         default: EmptyView()
         }
     }
@@ -261,16 +234,10 @@ struct ToolPalette: View {
         case .draw:
             if vertical {
                 reference
-                if item.films.isEmpty { photoPrint }
-                designs
                 mount
             } else {
                 VStack(spacing: 8) {
                     reference
-                    designs
-                }
-                VStack(spacing: 8) {
-                    if item.films.isEmpty { photoPrint }
                     mount
                 }
             }
@@ -289,42 +256,12 @@ struct ToolPalette: View {
                     withAnimation(studio.easing) { studio.work.coater = .init(x: 0.5, y: 1) }
                 }.printButton()
             }
-        case .position:
-            Button("Close lid") { studio.move(.closed, effect: .latch) }.printButton(primary: true)
-        case .closed:
-            Button(studio.exposing ? "Exposing…" : "Switch on", action: studio.expose)
-                .printButton(primary: true).disabled(studio.exposing)
-        case .peel:
-            Button("Lift film") { studio.move(.wash, effect: .slide) }.printButton(primary: true)
+        case .position, .closed, .peel, .load, .bead, .flood, .lower: EmptyView()
         case .wash:
-            Button {
-                studio.light.toggle()
-                studio.refreshMesh()
-            } label: {
-                Label(
-                    studio.light ? "Set down" : "Check light",
-                    systemImage: studio.light ? "lightbulb.fill" : "lightbulb")
-            }.printButton()
             Button("Dry screen", action: studio.readyForInk).printButton(primary: true)
                 .disabled(item.press.washProgress == 0)
-        case .load:
-            Button {
-                studio.showingInks = true
-            } label: {
-                HStack {
-                    Circle().fill(item.ink.color).frame(width: 17, height: 17)
-                    Text(item.ink.name)
-                }
-            }.printButton()
-            Button("Open pot") { studio.move(.bead, effect: .latch) }.printButton(primary: true)
-        case .bead:
-            Button("Lay ink", action: studio.loadBead).printButton(primary: true)
-        case .flood:
-            Button("Flood stroke") { studio.fineControls = true }.printButton()
         case .paper:
-            Button("Slide in paper") { studio.move(.lower, effect: .slide) }.printButton(primary: true)
-        case .lower:
-            Button("Lower frame", action: studio.lower).printButton(primary: true)
+            Button("Slide in paper") { studio.insertSheet() }.printButton(primary: true)
         case .pull:
             if item.blade > 0.001 {
                 Button("Lift frame", action: studio.lift).printButton(primary: true)
@@ -333,8 +270,6 @@ struct ToolPalette: View {
                     withAnimation(studio.easing) { studio.work.blade = 0 }
                     studio.save()
                 }.printButton()
-            } else {
-                Button("Pull distance") { studio.fineControls = true }.printButton()
             }
         case .register:
             Button("Use position") { studio.move(.load, effect: .slide) }.printButton(primary: true)
@@ -348,10 +283,7 @@ struct ToolPalette: View {
                 Button(studio.firstPull == nil ? "Next sheet" : "Compare", action: studio.nextPair).printButton(
                     primary: true)
             } else {
-                if item.pendingColours != nil {
-                    Button("Colour layers") { studio.photoRoute = .colours }.printButton(primary: true)
-                }
-                if item.press.coverage < 0.98 {
+                if item.canFinishPull {
                     Button("Lower again", action: studio.lower).printButton()
                 }
                 if let next = item.nextScreen {
@@ -362,12 +294,12 @@ struct ToolPalette: View {
                         studio.addColour(waves: true)
                     }.printButton(primary: true)
                 }
-                if item.nextScreen == nil || !studio.guided {
-                    Button("Add colour") { studio.addColour(waves: false) }.printButton()
+                if item.nextScreen == nil || item.film.motif == .sun {
+                    Button("Add layer") { studio.addColour(waves: false) }.printButton()
                 }
                 Button("Keep print") { studio.move(.rack, effect: .slide) }.printButton(
-                    primary: item.nextScreen == nil && item.pendingColours == nil)
-                if item.press.coverage >= 0.98 && !studio.guided {
+                    primary: item.nextScreen == nil)
+                if !item.canFinishPull && !studio.guided {
                     Button("Lower again", action: studio.lower).printButton()
                 }
             }
@@ -386,10 +318,7 @@ struct ToolPalette: View {
                     studio.export(toWall: false)
                 } label: {
                     Label("Share", systemImage: "square.and.arrow.up")
-                }.printButton()
-                if item.pendingColours != nil {
-                    Button("Colour a copy") { studio.photoRoute = .colours }.printButton()
-                }
+                }.printButton(primary: true)
                 if item.films.count > 1 {
                     Menu {
                         ForEach(Array(item.films.indices), id: \.self) { i in
@@ -408,36 +337,26 @@ struct ToolPalette: View {
         case .compare: EmptyView()
         }
     }
-    var photoPrint: some View {
-        Button {
-            studio.photoRoute = .browse
-        } label: {
-            Label("Photo print", systemImage: "photo.on.rectangle")
-        }.printButton()
-    }
-    var reference: some View {
-        Button(action: studio.editReference) {
-            Label("Reference", systemImage: studio.work.reference == nil ? "photo" : "photo.fill")
-        }.printButton()
-    }
-    var designs: some View {
-        Button {
-            studio.showMotifs = true
-        } label: {
-            Label("Designs", systemImage: "square.grid.2x2")
-        }.printButton()
+    @State private var loadingImage = false
+    @ViewBuilder var reference: some View {
+        if studio.work.reference == nil {
+            ReferencePicker(studio: studio, busy: $loadingImage)
+        } else {
+            Button(action: studio.editReference) {
+                Label("Image", systemImage: "photo.fill")
+            }.printButton()
+        }
     }
     var mount: some View {
         Button("Make screen") {
             studio.checkpoint()
             withAnimation(studio.easing) {
                 studio.viewport = FilmViewport()
-                studio.detail = false
                 studio.work.mount()
                 studio.refreshReference()
             }
             studio.click(.slide)
             studio.save()
-        }.printButton(primary: true).disabled(!studio.hasInk)
+        }.printButton(primary: true).disabled(!studio.hasInk || loadingImage)
     }
 }

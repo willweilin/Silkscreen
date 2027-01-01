@@ -45,7 +45,9 @@ struct WetSurface: UIViewRepresentable {
             Float(rgb >> 16) / 255, Float((rgb >> 8) & 255) / 255, Float(rgb & 255) / 255, Float(amount))
         renderer.input.contact = SIMD4(Float(at?.x ?? 0.5), Float(at?.y ?? 0.5), mode, direction)
         renderer.input.motion.z = rinse || bead ? (at == nil ? 0 : 1) : Float(s.flex)
-        renderer.input.motion.w = Float(s.origin.x)
+        // These columns belong to the document, so undo, lift and a resumed
+        // session all reproduce the same ridges without a second gesture model.
+        if !rinse { renderer.profile = stroke ? item.press.emulsionFront : item.press.inkProfile }
         if rinse, let at {
             let source = NozzlePose(at, lefty: s.lefty).mouth
             renderer.input.motion.w = Float(source.x)
@@ -57,7 +59,7 @@ struct WetSurface: UIViewRepresentable {
             renderer.setField(stroke ? item.press.coated : rinse ? item.press.opening : item.press.surface)
         }
         if previous.contact.z != mode { renderer.reset = true }
-        renderer.endTime = CACurrentMediaTime() + (rinse ? 2.0 : 0.65)
+        renderer.endTime = CACurrentMediaTime() + (rinse ? 0.85 : 0.53)
         uiView.isPaused = false
     }
 
@@ -106,6 +108,7 @@ struct WetSurface: UIViewRepresentable {
         private var material: MTLTexture?
         var mask: CGImage?
         var input = Input()
+        var profile = [Float](repeating: 0, count: Press.columns)
         var reset = true
         var reduced = false
         var endTime = 0.0
@@ -134,15 +137,21 @@ struct WetSurface: UIViewRepresentable {
             var u = input
             u.motion.x = reduced ? 1 : Float(now.truncatingRemainder(dividingBy: 512))
             u.motion.y = Float(min(2, max(0.3, (now - time) * 60)))
-            u.history.x = reset ? u.contact.x : last.contact.x
-            u.history.y = reset ? u.contact.y : last.contact.y
-            u.history.z = reset ? 1 : 0
+            let rinsing = u.contact.z == 1
+            let beganJet = rinsing && last.motion.z == 0
+            let drained = rinsing && u.motion.z == 0 && now >= endTime
+            u.history.x = reset || beganJet ? u.contact.x : last.contact.x
+            u.history.y = reset || beganJet ? u.contact.y : last.contact.y
+            u.history.z = reset || drained ? 1 : 0
             let count = MemoryLayout<Input>.stride
             compute.setComputePipelineState(r.solve)
             compute.setTexture(a, index: 0)
             compute.setTexture(b, index: 1)
             compute.setTexture(material, index: 2)
             compute.setBytes(&u, length: count, index: 0)
+            profile.withUnsafeBytes {
+                compute.setBytes($0.baseAddress!, length: $0.count, index: 1)
+            }
             compute.dispatchThreads(
                 MTLSize(width: a.width, height: a.height, depth: 1),
                 threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1))
@@ -155,7 +164,7 @@ struct WetSurface: UIViewRepresentable {
             if u.contact.z == 1 && u.motion.z > 0 {
                 render.setRenderPipelineState(r.spray)
                 render.setVertexBytes(&u, length: count, index: 0)
-                render.drawPrimitives(type: .point, vertexStart: 0, vertexCount: 1450)
+                render.drawPrimitives(type: .point, vertexStart: 0, vertexCount: 620)
             }
             render.endEncoding()
             cmd.present(drawable)

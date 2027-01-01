@@ -3,10 +3,13 @@ import UIKit
 
 extension Studio {
     var instruction: String {
-        if editingReference {
-            return work.reference == nil
-                ? "Choose a reference image to place under the film."
-                : "Drag to move. Pinch and turn to fit. Tap Done to lock."
+        if editingReference && work.reference != nil {
+            return "Drag to move. Pinch and turn to fit. Tap Done to lock."
+        }
+        if stage == .draw && tool == .fill {
+            return missedFill
+                ? "That area is open. Close the gap with the pen first."
+                : "Tap inside a closed outline to fill it with black."
         }
         return switch stage {
         case .draw:
@@ -22,20 +25,24 @@ extension Studio {
             } else {
                 "Pull up to coat the mesh with light-sensitive emulsion."
             }
-        case .position: "Slide the film into place. The black drawing keeps the light out."
-        case .closed: exposing ? "Light hardens the uncovered emulsion." : "Press the switch to expose the screen."
+        case .position: "Position the film, then drag the lid closed."
+        case .closed:
+            exposing
+                ? "Light hardens the uncovered emulsion."
+                : "Press the dark switch on the side to expose the screen."
         case .peel: "Lift off the film. The emulsion beneath your drawing is still soft."
         case .wash:
-            light
-                ? "Light passes through the open mesh. Rinse any blocked spots."
-                : (work.press.washProgress > 0.998
-                    ? "The stencil is clear. Let it dry before inking."
-                    : "Rinse the screen where the drawing was.")
-        case .load: "Choose an ink and open the pot."
-        case .bead: "Scoop the ink and drag it along the bottom of the mesh."
+            work.press.washProgress > 0.998
+                ? "The stencil is clear. Dry the screen before inking."
+                : "Drag the hose onto the screen and rinse away the soft emulsion."
+        case .load: inkChosen ? "Lift the lid off the ink pot." : "Choose an ink, then lift the lid."
+        case .bead:
+            work.press.hasPlacedInk
+                ? "Add more ink along the line or push the blade up to spread it."
+                : "Drag the knife along the dotted line. Gaps will stay unprinted."
         case .flood: "Push the blade up to fill the open mesh with ink."
         case .paper: "Slide a clean sheet against the stops."
-        case .lower: "Lower the screen until it touches the stops."
+        case .lower: "Pull the squeegee toward you."
         case .pull:
             if work.blade > 0.995 {
                 "Lift the bottom rail to see your print."
@@ -45,22 +52,61 @@ extension Studio {
                 firstPull == nil
                     ? "Stop halfway down, then lift the frame." : "Pull all the way down, then lift the frame."
             } else {
-                "Pull the squeegee towards you."
+                "Pull the squeegee toward you."
             }
         case .reveal:
             if lesson == .pair {
                 firstPull == nil ? "Try the same screen on a fresh sheet." : "Compare where the blade stopped."
-            } else if work.press.coverage < 0.985 {
+            } else if work.skippedInk {
+                "The blade went all the way. Gaps in the ink left bare paper."
+            } else if work.canFinishPull {
                 "Keep the partial print or lower the screen to pull again."
             } else {
                 work.guidedWaves && guided
-                    ? "Use a second screen for the blue waves." : "Keep your print or add another colour."
+                    ? "Use a second screen for the blue waves." : "Keep your print or add a layer."
             }
         case .register: "Slide the new stencil until the two crosses line up."
-        case .rack: "Sign in the lower margin and add an edition if you like."
+        case .rack: "Sign the lower right corner and give your print a name."
         case .kept: "Your print is saved in the studio."
         case .compare: "Drag across each print to trace the blade."
         }
+    }
+
+    // VoiceOver activation acts on the current tool without opening another panel.
+    func activateSurface() {
+        switch stage {
+        case .coat:
+            checkpoint()
+            work.press.coat(from: work.coater, to: .init(x: 0.5, y: 0))
+            work.coater = .init(x: 0.5, y: 0)
+        case .wash:
+            checkpoint()
+            for index in 0...6 {
+                let x = CGFloat(index) / 6
+                work.press.wash(from: .init(x: x, y: 0), to: .init(x: x, y: 1), strength: 1)
+            }
+        case .bead:
+            if !work.press.hasPlacedInk {
+                checkpoint()
+                work.press.placeInk(from: 0, to: 1)
+            }
+            startFlood()
+        case .flood:
+            let p = CGPoint(x: 0.5, y: 0)
+            begin(.init(x: 0.5, y: 1), force: nil)
+            drag(p, force: nil)
+            end(p)
+        case .pull:
+            if work.blade == 1 {
+                lift()
+            } else {
+                checkpoint()
+                work.pull(to: min(1, work.blade + 0.25), pressure: pressure)
+            }
+        default: return
+        }
+        refreshMesh()
+        save()
     }
 
     func begin(_ p: CGPoint, force: CGFloat?) {
@@ -69,6 +115,7 @@ extension Studio {
         if stage == .load { return }
         if stage == .kept || stage == .compare { return }
         if stage == .draw && (!(0...1).contains(p.x) || !(0...1).contains(p.y)) { return }
+        if stage == .rack && !PrintMargin.signingArea.contains(p) { return }
         gestureStage = stage
         touching = true
         origin = p
@@ -78,9 +125,15 @@ extension Studio {
         if stage != .draw { checkpoint() }
         switch stage {
         case .draw:
-            draft = Mark(points: [p], width: nibWidth, brush: tool == .pen ? .technical : .erase)
+            missedFill = false
+            if tool != .fill {
+                draft = Mark(points: [p], width: nibWidth, brush: tool == .pen ? .technical : .erase)
+                draft?.pressure(force)
+            }
         case .rack:
-            if p.y >= 0.84 { work.signature.append(Mark(points: [p], width: 0.004)) }
+            var pen = Mark(points: [PrintMargin.penPoint(p)], width: 0.0044, brush: .fountain)
+            pen.pressure(force)
+            work.signature.append(pen)
         case .stretch: originalY = work.tension
         case .coat: originalY = work.coater.y
         case .pull, .flood:
@@ -93,10 +146,38 @@ extension Studio {
         case .position: last = work.film.offset
         case .register: last = work.registration
         case .wash: wash(p)
-        case .bead: knife = p
+        case .bead:
+            previousInkX = nil
+            if p.y >= 1 + work.registration.y && work.press.hasPlacedInk {
+                gestureStage = .flood
+                originalY = 1
+                work.blade = 1
+                work.stage = .flood
+                click(.rubber)
+            } else {
+                inkAt(p)
+            }
         case .lower: originalY = work.lifted
         case .paper: slideDistance = 0
         default: break
+        }
+    }
+
+    private func inkAt(_ touch: CGPoint) {
+        // The stencil, guide and knife share the frame's registration offset.
+        // Store the dab in frame coordinates, then register it once on paper.
+        let point = CGPoint(x: touch.x - work.registration.x, y: touch.y - work.registration.y)
+        knife = point
+        guard (0.825...1.025).contains(point.y), (-0.06...1.06).contains(point.x) else {
+            previousInkX = nil
+            return
+        }
+        let x = min(1, max(0, point.x))
+        if previousInkX == nil { click(.ink) }
+        if previousInkX != x {
+            work.press.placeInk(from: previousInkX ?? x, to: x)
+            previousInkX = x
+            refreshMesh()
         }
     }
 
@@ -112,35 +193,46 @@ extension Studio {
     func holdWater() {
         guard touching, let spray, stage == .wash else { return }
         wash(spray)
+        if !muted { sound.scrub(.water, speed: 1) }
     }
     func drag(_ p: CGPoint, force: CGFloat?) {
         guard gestureStage == stage, touching else { return }
         if stage == .draw {
+            let count = draft?.points.count
             draft?.sample(p, zoom: viewport.scale)
+            if draft?.points.count != count { draft?.pressure(force) }
             return
         }
         guard let baseline = undoStack.last else { return }
         let dy = p.y - origin.y
         let dx = p.x - origin.x
+        // A hand may regrip anywhere. Snap only the last 2.5% of the tool's
+        // travel, never the finger's distance from the edge of the frame.
+        let travel = min(1, max(0, originalY + dy))
+        let upward = dy < 0 && travel <= 0.025 ? 0 : travel
+        let downward = dy > 0 && travel >= 0.975 ? 1 : travel
         let time = CACurrentMediaTime()
-        let speed = abs(p.y - last.y) / max(time - lastTime, 0.001)
+        let speed = hypot(p.x - last.x, p.y - last.y) / max(time - lastTime, 0.001)
         lastTime = time
         func friction(_ noise: StudioSound.Effect) {
             if !muted && speed > 0.008 { sound.scrub(noise, speed: speed) }
         }
         switch stage {
         case .rack:
-            guard origin.y >= 0.84, p.y >= 0.84, let i = work.signature.indices.last else { return }
-            work.signature[i].points.append(p)
+            guard let i = work.signature.indices.last else { return }
+            var stroke = work.signature[i]
+            let old = stroke.points.count
+            stroke.sample(PrintMargin.penPoint(p), zoom: 1)
+            if stroke.points.count != old { stroke.pressure(force, velocity: speed) }
+            work.signature[i] = stroke
         case .stretch:
-            work.tension = min(1, max(0.1, originalY + dy))
-            if p.y > 0.98 && dy > 0.05 { work.tension = 1 }
+            work.tension = max(0.1, downward)
             friction(.fabric)
         case .coat:
             let x = max(0.37, min(0.63, baseline.coater.x + dx))
             let next = CGPoint(
                 x: abs(x - 0.5) < 0.045 ? 0.5 : x,
-                y: p.y < 0.025 && dy < 0 ? 0 : min(1, max(0, originalY + dy)))
+                y: upward)
             work.press.coat(from: work.coater, to: next)
             work.coater = next
             friction(.metal)
@@ -154,12 +246,11 @@ extension Studio {
         case .wash:
             wash(p)
             if !muted { sound.scrub(.water, speed: 1) }
-        case .bead: knife = p
+        case .bead: inkAt(p)
         case .flood:
-            let y = p.y < 0.032 && dy < 0 ? 0 : max(0, originalY + dy)
-            if y < work.blade {
-                work.press.flood(from: work.blade, to: y)
-                work.blade = y
+            if upward < work.blade {
+                work.press.flood(from: work.blade, to: upward)
+                work.blade = upward
                 friction(.rubber)
                 refreshMesh()
             }
@@ -168,9 +259,8 @@ extension Studio {
                 work.lifted = max(0, min(1, -dy * 1.19))
             } else {
                 flex = force ?? pressure
-                let y = p.y > 0.987 && dy > 0 ? 1 : min(1, originalY + dy)
-                if y > work.blade {
-                    work.pull(to: y, pressure: flex)
+                if downward > work.blade {
+                    work.pull(to: downward, pressure: flex)
                     friction(.rubber)
                     refreshMesh()
                 }
@@ -216,12 +306,23 @@ extension Studio {
         }
         switch stage {
         case .draw:
-            guard var mark = draft else { return }
+            var mark = draft
             draft = nil
-            if mark.brush == .erase && !hasInk { return }
-            if mark.points.last != p && !mark.ellipse { mark.points.append(p) }
+            if tool == .fill {
+                guard hypot(p.x - origin.x, p.y - origin.y) < 0.035 else { return }
+            } else {
+                if mark?.brush == .erase && !hasInk { return }
+                if mark?.points.last != p { mark?.points.append(p) }
+            }
+            guard let next = PixelFilm(editing: work.film, stroke: mark, bucket: tool == .fill ? origin : nil)
+            else {
+                missedFill = tool == .fill
+                return
+            }
             checkpoint()
-            work.film.marks.append(mark)
+            work.film.raster = next
+            work.film.marks = []
+            work.film.plate = nil
             refreshFilm()
         case .stretch:
             if work.tension >= 0.90 {
@@ -230,19 +331,16 @@ extension Studio {
             }
         case .peel: move(.wash, checkpoint: false, effect: .slide)
         case .bead:
-            if p.y >= 0.72 {
-                _ = undoStack.popLast()
-                loadBead()
-            }
+            previousInkX = nil
         case .flood:
             if work.blade <= 0.025 {
                 work.press.flood(from: work.blade, to: 0)
                 work.blade = 0
-                move(work.films.isEmpty ? .paper : .lower, checkpoint: false)
+                if work.films.isEmpty { move(.paper, checkpoint: false) } else { insertSheet(checkpoint: false) }
             }
         case .paper:
             if p.y - origin.y < -0.13 {
-                move(.lower, checkpoint: false, effect: .slide)
+                insertSheet(checkpoint: false)
             } else {
                 withAnimation(easing) { slideDistance = 0 }
             }
@@ -372,7 +470,7 @@ struct TouchSurface: UIViewRepresentable {
                 let delta = atan2(sin(turn - angle), cos(turn - angle))
                 let next = initial.moving(
                     from: start, to: centre, ratio: distance / span, angle: delta, space: space,
-                    detail: studio.detail, reference: editing)
+                    reference: editing)
                 if editing { studio.work.reference?.placement = next } else { studio.viewport = next }
                 return
             }

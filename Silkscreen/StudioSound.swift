@@ -9,6 +9,18 @@ import Synchronization
         case hum, latch, slide, ink, fabric, metal, rubber, water
     }
 
+    /// Coater speed in screen heights per second. A soft knee keeps subtle
+    /// movements audible without flattening a fast upward pull at maximum pitch.
+    nonisolated enum Scrape {
+        static func drive(_ velocity: CGFloat) -> Float {
+            guard velocity.isFinite, velocity > 0.008 else { return 0 }
+            return Float(velocity / (velocity + 1.12)).squareRoot()
+        }
+
+        static func pitch(_ speed: Float) -> Float { 215 + 1480 * speed * speed }
+        static func gain(_ speed: Float) -> Float { 0.06 + 1.03 * speed * speed }
+    }
+
     private let output = StudioOutput()
 
     func play(_ effect: Effect) { output.send(.impact(effect)) }
@@ -18,9 +30,8 @@ import Synchronization
             release()
             return
         }
-        // Preserve fine variations near rest, where most of a slow inspection happens.
-        let pressure = sqrt(min(1, speed / 5))
-        output.send(.drag(effect, Int(pressure * 1000)))
+        let intensity = effect == .metal ? Scrape.drive(speed) : Float(sqrt(min(1, speed / 5)))
+        output.send(.drag(effect, Int(intensity * 1000)))
     }
 
     func release() { output.send(.lift) }
@@ -139,8 +150,9 @@ private nonisolated final class MaterialVoice: @unchecked Sendable {
         if packet < 0 {
             contact = 0
         } else if let cue = Effect(rawValue: packet / 1024) {
-            material = cue
             target = Float(packet % 1024) / 1000
+            if cue != material || amplitude < 0.0001 { speed = target }
+            material = cue
             // A stationary finger can stay on the blade without an endless scrape.
             contact = 0.078
         }
@@ -160,7 +172,8 @@ private nonisolated final class MaterialVoice: @unchecked Sendable {
                 speed += (target - speed) * dt * 55
                 amplitude += ((contact > 0 ? 1 : 0) - amplitude) * dt * 155
                 contact -= dt
-                sound += friction(noise) * amplitude * (0.23 + speed * 0.77)
+                let gain = material == .metal ? StudioSound.Scrape.gain(speed) : 0.23 + speed * 0.77
+                sound += friction(noise) * amplitude * gain
             }
             age += dt
             buffer[i] = min(0.72, max(-0.72, sound))
@@ -205,7 +218,7 @@ private nonisolated final class MaterialVoice: @unchecked Sendable {
         let hz: Float
         switch material {
         case .rubber: hz = 126 + 91 * speed
-        case .metal: hz = 1140 + 460 * speed
+        case .metal: hz = StudioSound.Scrape.pitch(speed)
         case .water: hz = 940 + 360 * speed
         default: hz = 76 + 127 * speed
         }
@@ -216,7 +229,11 @@ private nonisolated final class MaterialVoice: @unchecked Sendable {
         case .rubber:
             return 0.32 * low + 0.12 * mid + (0.023 + 0.067 * low) * tone + 0.015 * sin(phase * 3)
         case .metal:
-            return 0.106 * (high - mid) + 0.16 * mid + tone * (0.019 + 0.054 * low)
+            // Stick-slip at the trough lip excites a brighter rasp as it
+            // accelerates. Keep phase continuous across touch samples.
+            let roughness = 0.17 * mid + (0.035 + 0.16 * speed) * (high - mid)
+            let lip = tone * (0.054 + 0.16 * low) + sin(phase * 2) * (0.013 + 0.026 * mid)
+            return roughness + lip
         case .water:
             return 0.19 * mid + 0.09 * (noise - high) + (0.05 * low * tone)
         default:

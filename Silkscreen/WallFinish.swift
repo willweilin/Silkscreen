@@ -3,7 +3,7 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-nonisolated enum WallFrame: String, CaseIterable, Sendable {
+nonisolated enum WallFrame: String, CaseIterable, Codable, Sendable {
     case paper = "No frame"
     case oak = "Oak"
     case black = "Black"
@@ -28,9 +28,20 @@ nonisolated enum WallFrame: String, CaseIterable, Sendable {
     }
 }
 
+/// Each impression owns its display choice. The art stays unframed in the print model.
+nonisolated struct WallSettings: Codable, Equatable, Sendable {
+    var finish = WallFinish()
+    var height: CGFloat = 65
+
+    func preview(_ image: CGImage) -> CGImage {
+        guard finish.frame != .paper else { return image }
+        return finish.render(image, pixels: image.height) ?? image
+    }
+}
+
 /// Distances are in units of paper height. The print has the same scale on the studio wall,
 /// at a real-world anchor, and inside the exported file. No surrounding wall enters a PNG.
-nonisolated struct WallFinish: Equatable, Sendable {
+nonisolated struct WallFinish: Codable, Equatable, Sendable {
     var frame: WallFrame = .oak
     var mat = true
     var rail: CGFloat { frame == .paper ? 0 : 0.028 }

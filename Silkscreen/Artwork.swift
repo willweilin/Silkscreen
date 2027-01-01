@@ -120,8 +120,21 @@ nonisolated struct Mark: Codable, Sendable, Equatable {
     var ellipse = false
 
     // Absent on earlier films and signatures, whose original paths stay unchanged.
-    enum Brush: String, Codable, Sendable { case technical, erase }
+    enum Brush: String, Codable, Sendable { case technical, erase, fountain }
     var brush: Brush?
+    var radii: [CGFloat]?
+
+    mutating func pressure(_ force: CGFloat?, velocity: CGFloat = 0) {
+        guard brush == .technical || brush == .fountain else { return }
+        let f = min(1, max(0, ((force ?? 0.72) - 0.47) / 0.53))
+        let radius =
+            brush == .fountain
+            ? (0.62 + 0.84 * f) / (1 + min(0.60, velocity * 0.085))
+            : 0.89 + 0.22 * f
+        if radii == nil { radii = [] }
+        let last = radii?.last ?? radius
+        radii?.append(0.55 * last + 0.45 * radius)
+    }
 
     mutating func sample(_ point: CGPoint, zoom: CGFloat) {
         guard let end = points.last else { return }
@@ -177,6 +190,10 @@ nonisolated struct Mark: Codable, Sendable, Equatable {
         if brush == .erase && !preview { ctx.setBlendMode(.clear) }
         if brush != nil {
             ctx.scaleBy(x: 1, y: 0.8)
+            if let radii, !radii.isEmpty {
+                depositInk(ctx, radii: radii)
+                return
+            }
             if points.count == 1, let dot = points.first {
                 ctx.fillEllipse(
                     in: CGRect(x: dot.x - width / 2, y: dot.y * 1.25 - width / 2, width: width, height: width))
@@ -189,6 +206,35 @@ nonisolated struct Mark: Codable, Sendable, Equatable {
         ctx.setLineJoin(.round)
         if ellipse { ctx.fillPath() } else { ctx.strokePath() }
     }
+    // Quadratic midpoint interpolation and a rounded, slightly flexible nib.
+    // The signing nib has a stronger change in line weight and a tapered exit.
+    private func depositInk(_ c: CGContext, radii: [CGFloat]) {
+        guard let first = points.first else { return }
+        func nib(_ p: CGPoint) -> CGPoint { .init(x: p.x, y: p.y * 1.25) }
+        var start = nib(first)
+        let base = width * radii[0]
+        if points.count == 1 {
+            c.fillEllipse(in: .init(x: start.x - base / 2, y: start.y - base / 2, width: base, height: base))
+            return
+        }
+        c.setLineCap(.round)
+        for i in 1..<points.count {
+            let ctrl = nib(points[i])
+            let following = nib(points[min(points.count - 1, i + 1)])
+            let end = CGPoint(x: (ctrl.x + following.x) / 2, y: (ctrl.y + following.y) / 2)
+            var thickness = width * radii[min(i, radii.count - 1)]
+            if brush == .fountain {
+                let slope = abs(end.y - start.y) / max(0.00001, hypot(end.x - start.x, end.y - start.y))
+                let taper = min(1, 0.28 + CGFloat(min(i, points.count - i)) * 0.23)
+                thickness *= (0.74 + 0.54 * slope) * taper
+            }
+            c.setLineWidth(thickness)
+            c.move(to: start)
+            c.addQuadCurve(to: end, control: ctrl)
+            c.strokePath()
+            start = end
+        }
+    }
 }
 
 nonisolated struct Film: Codable, Sendable {
@@ -197,11 +243,18 @@ nonisolated struct Film: Codable, Sendable {
     var offset: CGPoint = .zero
     var angle: CGFloat = 0
     var plate: PhotoPlate?
-    var empty: Bool { plate == nil && motif == .blank && !marks.contains { $0.brush != .erase } }
+    var raster: PixelFilm?
+    var empty: Bool {
+        raster?.empty ?? (plate == nil && motif == .blank && !marks.contains { $0.brush != .erase })
+    }
 
     func paint(_ c: CGContext) {
         c.setFillColor(gray: 0.055, alpha: 1)
         c.setStrokeColor(gray: 0.055, alpha: 1)
+        if let raster {
+            if let image = raster.mask() { PixelFilm.draw(image, in: c) }
+            return
+        }
         plate?.paint(c)
         motif.draw(c, angle: angle)
         for mark in marks { mark.draw(c) }
@@ -233,15 +286,7 @@ nonisolated struct Pigment: Hashable, Codable, Sendable {
     var color: Color {
         Color(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
     }
-    func folded(with other: Self, proportion t: Double) -> Self {
-        var value: UInt32 = 0
-        for shift in [16, 8, 0] {
-            let a = Double((rgb >> shift) & 255)
-            let b = Double((other.rgb >> shift) & 255)
-            value |= UInt32(pow(a, 1 - t) * pow(b, t)) << shift
-        }
-        return Pigment(name: "Studio mix", rgb: value)
-    }
+
 }
 
 extension Color {

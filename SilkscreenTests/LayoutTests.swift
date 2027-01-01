@@ -136,5 +136,13 @@ final class LayoutTests: XCTestCase {
         try await capture("Active eraser on reference", .init(width: 568, height: 728))
         studio.end(.init(x: 0.4, y: 0.46))
         try await capture("Narrow reference", .init(width: 340, height: 660))
+        studio.editReference()
+        try await capture("Narrow image tools", .init(width: 340, height: 660))
+        studio.finishReference(remove: true)
+        try await capture("Return to drawing", .init(width: 340, height: 660))
+        XCTAssertNil(studio.work.reference)
+        XCTAssertFalse(studio.editingReference)
+        XCTAssertEqual(studio.instruction, "Draw in black where you want ink to pass through.")
+        XCTAssertTrue(studio.hasInk)
     }
 }

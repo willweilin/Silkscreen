@@ -7,6 +7,18 @@ import UIKit
 /// Moving the print and changing its size use transforms in both the room and AR.
 struct WallView: View {
     let image: UIImage
+    private let initialSettings: WallSettings?
+    private let save: (WallSettings) -> Void
+
+    init(image: UIImage, settings: WallSettings? = nil, onChange: @escaping (WallSettings) -> Void = { _ in }) {
+        self.image = image
+        initialSettings = settings
+        save = onChange
+        let restored = settings ?? WallSettings()
+        _finish = State(initialValue: restored.finish)
+        _height = State(initialValue: max(20, min(90, restored.height)))
+    }
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var finish = WallFinish()
@@ -18,6 +30,8 @@ struct WallView: View {
     @State private var preparing = false
     @State private var sharing: WallShare?
     @State private var requestingCamera = false
+    @State private var capture = WallCapture()
+    @State private var capturing = false
 
     private var accent: Color {
         Color(red: 200.0 / 255, green: 71.0 / 255, blue: 67.0 / 255)
@@ -27,7 +41,7 @@ struct WallView: View {
         ZStack {
             Color(white: 0.94).ignoresSafeArea()
             if arMode, let mounted {
-                WallCamera(mounted: mounted, height: $height, instruction: $message) { reason in
+                WallCamera(mounted: mounted, height: $height, instruction: $message, capture: capture) { reason in
                     arMode = false
                     alertText = reason
                 }
@@ -55,6 +69,9 @@ struct WallView: View {
         .fontDesign(.rounded)
         .preferredColorScheme(.light)
         .tint(accent)
+        .onChange(of: WallSettings(finish: finish, height: height), initial: true) { old, new in
+            if old != new || initialSettings == nil { save(new) }
+        }
         .task(id: finish) {
             let style = finish
             guard let sheet = image.cgImage else { return }
@@ -83,7 +100,7 @@ struct WallView: View {
             Text(alertText ?? "")
         }
         .sheet(item: $sharing) { share in
-            WallShareSheet(url: share.url)
+            WallShareSheet(share: share).preferredColorScheme(.light)
         }
     }
 
@@ -111,10 +128,25 @@ struct WallView: View {
             .accessibilityLabel(arMode ? "Show studio wall" : "View in augmented reality")
             .disabled(mounted == nil || requestingCamera)
             Spacer(minLength: 3)
+            if arMode {
+                Button(action: snapshot) {
+                    Group {
+                        if capturing { ProgressView() }
+                        else { Image(systemName: "camera.fill") }
+                    }
+                    .frame(width: 32, height: 32)
+                }
+                .buttonBorderShape(.circle)
+                .buttonStyle(.glass)
+                .tint(.primary)
+                .accessibilityLabel("Capture and share AR photo")
+                .accessibilityHint("Hang a print on a wall first.")
+                .disabled(!capture.placed || capture.renderedFinish != finish || capturing || preparing)
+            }
             Button(action: export) {
                 Group {
                     if preparing {
-                        ProgressView().tint(.white)
+                        ProgressView().tint(.primary)
                     } else {
                         ViewThatFits(in: .horizontal) {
                             Label("Share", systemImage: "square.and.arrow.up").fixedSize()
@@ -124,7 +156,9 @@ struct WallView: View {
                 }.frame(minHeight: 30)
             }
             .buttonStyle(.glassProminent)
-            .disabled(preparing)
+            .tint(accent)
+            .foregroundStyle(.white)
+            .disabled(preparing || capturing)
             .accessibilityLabel("Share framed print")
         }
         .font(.headline)
@@ -186,10 +220,10 @@ struct WallView: View {
     private var scaleControl: some View {
         HStack(spacing: 14) {
             Slider(value: $height, in: 20...90, step: 1)
-                .accessibilityLabel("Paper height")
+                .accessibilityLabel("Print size, height")
                 .accessibilityValue("\(Int(height)) centimeters")
             VStack(alignment: .leading, spacing: 0) {
-                Text("Paper").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Text("Size").font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 Text("\(height * 0.8, format: .number.precision(.fractionLength(0...1))) × \(Int(height)) cm")
                     .font(.subheadline.weight(.semibold)).monospacedDigit()
             }
@@ -217,12 +251,28 @@ struct WallView: View {
             let allowed = await AVCaptureDevice.requestAccess(for: .video)
             requestingCamera = false
             if allowed {
+                capture = WallCapture()
                 message = "Move iPad slowly, then tap a wall to hang your print."
                 arMode = true
             } else {
                 alertText =
                     "To hang a print in your room, allow camera access for Silkscreen in Settings. The studio wall works without the camera."
             }
+        }
+    }
+
+    private func snapshot() {
+        guard capture.placed, capture.renderedFinish == finish, !capturing else { return }
+        capturing = true
+        let session = capture
+        session.takePhoto { photo in
+            capturing = false
+            guard arMode, capture === session else { return }
+            guard let photo else {
+                alertText = "The camera couldn’t capture this view. Keep the print in sight and try again."
+                return
+            }
+            sharing = WallShare(content: .snapshot(photo))
         }
     }
 
@@ -243,7 +293,7 @@ struct WallView: View {
                     try selected.writePNG(source, to: url)
                     return url
                 }.value
-                sharing = WallShare(url: url)
+                sharing = WallShare(content: .printFile(url))
             } catch {
                 alertText = "Couldn’t export the print. Check free space and try again."
             }
@@ -269,11 +319,12 @@ private struct WallPreview: View {
         GeometryReader { geometry in
             let size = geometry.size
             let style = mounted?.finish ?? WallFinish(frame: .paper)
-            let scale = min(size.width * 0.82 / 90, size.height * 0.83 / 108) * height
+            let room = WallRoomLayout(stage: size)
+            let scale = room.pointsPerCentimeter * height
             let w = style.width * scale
             let h = style.height * scale
-            let dx = max(0, size.width * 0.94 - w)
-            let dy = max(0, size.height * 0.86 - h)
+            let dx = max(0, room.hangingArea.width - w)
+            let dy = max(0, room.hangingArea.height - h)
             let x = min(dx, max(0, dx * location.x + shift.width))
             let y = min(dy, max(0, dy * location.y + shift.height))
             ZStack(alignment: .topLeading) {
@@ -298,10 +349,16 @@ private struct WallPreview: View {
                     color: .brown.opacity(0.24), radius: style.depth * scale * 1.2,
                     x: style.depth * scale * 0.66, y: style.depth * scale * 0.81
                 )
-                .offset(x: 0.03 * size.width + x, y: 0.025 * size.height + y)
+                .offset(x: room.hangingArea.minX + x, y: room.hangingArea.minY + y)
             }
             .background {
-                WallBackdrop(size: size).equatable().allowsHitTesting(false)
+                Image("StudioWall")
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: room.photo.width, height: room.photo.height)
+                    .offset(y: room.photo.midY - size.height / 2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
             .contentShape(Rectangle())
             .gesture(
@@ -330,20 +387,6 @@ private struct WallPreview: View {
             .accessibilityAction(named: "Move up") { location.y = max(0, location.y - 0.1) }
             .accessibilityAction(named: "Move down") { location.y = min(1, location.y + 0.1) }
         }
-    }
-}
-
-private struct WallBackdrop: View, Equatable {
-    let size: CGSize
-    var body: some View {
-        Canvas(opaque: true) { context, canvas in
-            context.withCGContext { cg in
-                WallRoom(paint: WallPaint(ctx: cg)).draw(
-                    in: CGRect(origin: .zero, size: canvas),
-                    shelf: 280 + size.height * 0.935, visibleHeight: size.height)
-            }
-        }
-        .frame(width: size.width, height: size.height + 560)
     }
 }
 
@@ -379,17 +422,28 @@ private struct WallSample: View {
 }
 
 private struct WallShare: Identifiable {
-    let url: URL
-    var id: URL { url }
+    enum Content {
+        case printFile(URL)
+        case snapshot(UIImage)
+    }
+    let content: Content
+    let id = UUID()
 }
 
 private struct WallShareSheet: UIViewControllerRepresentable {
-    let url: URL
+    let share: WallShare
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        controller.completionWithItemsHandler = { _, _, _, _ in
-            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+        let controller: UIActivityViewController
+        switch share.content {
+        case .printFile(let url):
+            controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            controller.completionWithItemsHandler = { _, _, _, _ in
+                try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+            }
+        case .snapshot(let photo):
+            controller = UIActivityViewController(activityItems: [photo], applicationActivities: nil)
         }
+        controller.overrideUserInterfaceStyle = .light
         return controller
     }
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}

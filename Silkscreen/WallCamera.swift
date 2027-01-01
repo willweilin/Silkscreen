@@ -1,7 +1,26 @@
 import ARKit
+import Observation
 import RealityKit
 import SwiftUI
 import UIKit
+
+/// Keep the camera weak so closing AR always releases the session. The rendered snapshot
+/// includes the live camera feed and the 3D print, while controls remain outside ARView.
+@Observable @MainActor final class WallCapture {
+    @ObservationIgnored weak var view: ARView?
+    var placed = false
+    var renderedFinish: WallFinish?
+
+    func takePhoto(_ completion: @escaping @MainActor (UIImage?) -> Void) {
+        guard let view, placed, view.session.currentFrame != nil else {
+            completion(nil)
+            return
+        }
+        view.snapshot(saveToHDR: false) { image in
+            Task { @MainActor in completion(image) }
+        }
+    }
+}
 
 /// The anchor owns a single, level local coordinate system. Positive Z faces the viewer.
 /// Reframing replaces only the artwork and side geometry, preserving the wall position.
@@ -9,6 +28,7 @@ struct WallCamera: UIViewRepresentable {
     let mounted: WallMount
     @Binding var height: CGFloat
     @Binding var instruction: String
+    let capture: WallCapture
     let failed: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -17,6 +37,7 @@ struct WallCamera: UIViewRepresentable {
         let camera = ARView(frame: .zero, cameraMode: .ar, automaticallyConfigureSession: false)
         let delegate = context.coordinator
         delegate.camera = camera
+        capture.view = camera
         camera.session.delegate = delegate
         camera.addGestureRecognizer(
             UITapGestureRecognizer(target: delegate, action: #selector(Coordinator.tap(_:))))
@@ -45,6 +66,7 @@ struct WallCamera: UIViewRepresentable {
         view.session.pause()
         view.scene.anchors.removeAll()
         coordinator.camera = nil
+        coordinator.owner.capture.view = nil
     }
 
     @MainActor final class Coordinator: NSObject, ARSessionDelegate {
@@ -87,6 +109,7 @@ struct WallCamera: UIViewRepresentable {
                     self.artwork.children.removeAll()
                     self.artwork.addChild(box)
                     self.artwork.addChild(sheet)
+                    self.owner.capture.renderedFinish = style
                 } catch {
                     guard !Task.isCancelled else { return }
                     self?.owner.failed(
@@ -135,6 +158,7 @@ struct WallCamera: UIViewRepresentable {
             newAnchor.addChild(artwork)
             camera.scene.addAnchor(newAnchor)
             anchor = newAnchor
+            owner.capture.placed = true
             owner.instruction = "Pinch to resize. Tap another spot to move the print."
             UIAccessibility.post(notification: .announcement, argument: "Print placed. \(owner.instruction)")
         }
@@ -161,6 +185,7 @@ struct WallCamera: UIViewRepresentable {
                 guard let self, let camera = self.camera else { return }
                 if let anchor = self.anchor { camera.scene.removeAnchor(anchor) }
                 self.anchor = nil
+                self.owner.capture.placed = false
                 self.owner.instruction = "Tracking resumed. Scan the wall and tap to hang the print again."
             }
         }
